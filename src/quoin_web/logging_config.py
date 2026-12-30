@@ -73,6 +73,12 @@ class JsonFormatter(logging.Formatter):
         self._policy = policy
         self._core_keys = frozenset(CORE_KEYS) | frozenset(core_keys)
 
+    def _json_default(self, value: Any) -> Any:
+        redacted = self._policy.redact_value(value)
+        if isinstance(redacted, (set, frozenset)):
+            return self._policy.redact_text(repr(redacted))
+        return redacted
+
     def format(self, record: logging.LogRecord) -> str:
         payload: dict[str, Any] = {
             "timestamp": _rfc3339_utc(record.created),
@@ -102,7 +108,7 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(
             payload,
             ensure_ascii=False,
-            default=lambda value: self._policy.redact_value(value),
+            default=self._json_default,
         )
 
 

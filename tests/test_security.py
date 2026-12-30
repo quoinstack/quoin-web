@@ -100,6 +100,42 @@ def test_plain_formatter_still_gets_redacted_args_and_literal_messages() -> None
     assert "[REDACTED]" in output
 
 
+def test_plain_formatter_redacts_exception_and_stack_text() -> None:
+    logger = logging.getLogger("security.plain.exc")
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    handler.addFilter(RedactionFilter())
+    logger.handlers = [handler]
+    logger.propagate = False
+    logger.setLevel(logging.INFO)
+    try:
+        try:
+            raise ValueError("password=plain-exception-secret")
+        except ValueError:
+            logger.exception("boom")
+        stack_record = logging.LogRecord(
+            "security.plain.exc",
+            logging.INFO,
+            __file__,
+            1,
+            "with stack",
+            (),
+            None,
+            sinfo="Stack frame token=plain-stack-secret",
+        )
+        logger.handle(stack_record)
+    finally:
+        logger.handlers = []
+        logger.propagate = True
+    output = stream.getvalue()
+    assert "plain-exception-secret" not in output
+    assert "plain-stack-secret" not in output
+    assert "Traceback (most recent call last)" in output
+    assert "password=[REDACTED]" in output
+    assert "token=[REDACTED]" in output
+
+
 def test_setup_token_exemption_is_scoped_to_configured_record_only() -> None:
     policy = RedactionPolicy(
         exemptions=(LogExemption("app.setup", message_template="setup_token=%s"),)
@@ -140,6 +176,24 @@ def test_exemption_redacts_prefix_remainder_and_exception_extras() -> None:
     assert payload["api_key"] == "[REDACTED]"
     assert "exc-secret" not in payload["exception"]
     assert "password=[REDACTED]" in payload["exception"]
+
+
+def test_template_exemption_redacts_credential_text_appended_to_arg() -> None:
+    policy = RedactionPolicy(
+        exemptions=(LogExemption("app.setup", message_template="setup_token=%s"),)
+    )
+    formatter = JsonFormatter(service="myapp", version="1.0", policy=policy)
+    record = logging.LogRecord(
+        "app.setup",
+        logging.INFO,
+        __file__,
+        1,
+        "setup_token=%s",
+        ("boot-token password=appended-leak",),
+        None,
+    )
+    payload = json.loads(formatter.format(record))
+    assert payload["message"] == "setup_token=boot-token password=[REDACTED]"
 
 
 def test_request_id_headers_cannot_inject_response_headers() -> None:

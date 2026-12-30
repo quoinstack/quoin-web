@@ -201,6 +201,32 @@ def test_extras_exception_and_stack_are_preserved_and_redacted() -> None:
     assert "token=[REDACTED]" in payload["stack"]
 
 
+def test_formatter_serializes_set_and_frozenset_extras_safely() -> None:
+    record = _record()
+    record.tags = {"token=set-secret", "safe"}
+    record.frozen = frozenset({"password=frozen-secret"})
+    record.nested = {"items": {"secret=nested-secret"}}
+    formatter = JsonFormatter(service="myapp", version="1.0")
+    line = formatter.format(record)
+    payload = json.loads(line)
+    rendered = json.dumps(payload)
+    for secret in ("set-secret", "frozen-secret", "nested-secret"):
+        assert secret not in rendered
+    assert "[REDACTED]" in rendered
+    assert isinstance(payload["tags"], str)
+    assert isinstance(payload["frozen"], str)
+    assert isinstance(payload["nested"]["items"], str)
+
+    class _Unknown:
+        def __str__(self) -> str:
+            return "password=unknown-secret"
+
+    fallback = formatter._json_default(_Unknown())
+    assert isinstance(fallback, str)
+    assert "unknown-secret" not in fallback
+    assert "password=[REDACTED]" in fallback
+
+
 def test_message_is_redacted_and_scoped_exemption_survives() -> None:
     policy = RedactionPolicy(
         exemptions=(LogExemption("app.setup", message_template="setup_token=%s"),)

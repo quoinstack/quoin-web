@@ -84,6 +84,15 @@ arguments, `exc_text` and extras at the source; both use the same
   literals and header-style values (`Authorization`, `Cookie`,
   `Proxy-Authorization`, `X-API-Key`; including `Token`, `Digest`,
   `Negotiate`/`NTLM` multi-word values) are replaced with the placeholder.
+  Userinfo handling follows RFC 3986 authority boundaries: a raw `@` inside a
+  password is redacted up to the last `@` before the host, while raw `/`, `?`
+  or `#` end the authority, so passwords containing those characters must be
+  percent-encoded (`%2F`, `%3F`, `%23`). Every quoted literal is consumed and
+  non-sensitive identifier-like keys are preserved while their values are
+  redacted.
+- Sets/frozensets in log extras are redacted recursively and stringified by
+  the JSON formatter's fallback callback so serialization stays safe without
+  recursion.
 - Mapping keys that name credentials (tokens, secrets, passwords, credentials,
   authorization, API keys, cookies, sessions, CSRF, master keys, database
   URLs, private keys) hide the whole value wholesale; nested mappings, lists,
@@ -93,8 +102,10 @@ arguments, `exc_text` and extras at the source; both use the same
 - There are **no default exemptions**. A host that intentionally logs a
   one-time bootstrap token must add an exact `LogExemption` matching that
   logger and message template/prefix. An exemption protects only the token
-  field: message remainder, arguments, exception/stack text and extras remain
-  redacted.
+  field: message remainder, arguments (including credential text appended to
+  a template argument), exception/stack text and extras remain redacted.
+  `RedactionFilter` also formats and redacts fresh `exc_info` and
+  `stack_info` before a plain formatter can emit them.
 - Extend with `RedactionRule(pattern, replacement)` where `{placeholder}`
   expands to the policy placeholder and replacement text is literal (backslash
   sequences/group references are not interpreted), `extra_sensitive_keys=("my_secret_name",)`,
@@ -172,10 +183,12 @@ optional `request_id` and optional `errors` (`{field, code, detail}`). Helpers:
   status-code map, overridable per `ProblemPolicy`.
 - `flatten_field_errors`, `flatten_validation_error`, `flatten_fields`,
   `validation_detail`, `LocationPolicy` and `FieldError` for validation
-  flattening without echoing submitted input. By default custom-validator
-  (`value_error`) messages are replaced with the safe default detail and other
-  details pass through credential redaction; a custom `detail_transform`
-  callable can override that policy (its output is still redacted).
+  flattening without echoing submitted input. By default only allowlisted
+  built-in Pydantic validation codes keep their (credential-redacted)
+  messages; custom-validator/error codes such as `value_error`,
+  `assertion_error` and `PydanticCustomError` types use `default_detail`; a
+  custom `detail_transform` callable can override that policy (its output is
+  still redacted).
 - `ErrorSpec` describes catalog entries; no application codes live in this
   package. Header names/values supplied to `problem_headers` /
   `build_problem_response` are validated as RFC 9110 tokens and control-free

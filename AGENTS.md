@@ -56,13 +56,16 @@ stays standalone and never imports a host application.
   bytes/exceptions/unknown objects, extras, arguments, exception/stack text
   and nested mappings. Exemptions are exact, explicit `LogExemption` values
   supplied by the host, never wildcard or implicit; they protect only the
-  token field and never exempt arguments, exception text or extras.
+  token field (including template arguments) and never exempt arguments,
+  exception text or extras. URL userinfo follows RFC 3986 authority
+  boundaries (reserved password characters must be percent-encoded).
 - Request ids are bounded, ASCII, printable, whitespace-free and validated
   before they reach headers, logs or state; an invalid generator raises instead
   of emitting an unsafe id. Middleware resets contextvars in `finally`,
   replaces downstream duplicate headers and re-raises downstream exceptions.
 - Problem responses never echo submitted input or exception text: validation
-  details use the safe default or an injected transform, `AppError` 5xx
+  details use an allowlist of built-in Pydantic codes with `default_detail`
+  for custom validator/error types (or an injected transform), `AppError` 5xx
   responses default to catalog/safe detail (explicit `client_safe=True` opt-in
   required), and headers are validated for RFC 9110 names and control-free
   values. The core middleware 500 response omits the raw path. `AppError`

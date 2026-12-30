@@ -11,6 +11,7 @@ import pytest
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, field_validator
+from pydantic_core import PydanticCustomError
 from starlette.requests import Request as StarletteRequest
 
 from quoin_web import ErrorSpec, FieldError, LocationPolicy
@@ -432,11 +433,34 @@ def test_validation_error_custom_location_policy_and_messages() -> None:
 
 class _SecretValidatedBody(BaseModel):
     name: str
+    mode: str = "value"
 
     @field_validator("name")
     @classmethod
     def reject_with_input(cls, value: str) -> str:
         raise ValueError(f"invalid name {value} password=validator-secret")
+
+
+class _AssertionValidatedBody(BaseModel):
+    name: str
+
+    @field_validator("name")
+    @classmethod
+    def reject_with_assertion(cls, value: str) -> str:
+        raise AssertionError(f"assertion included {value}")
+
+
+class _CustomErrorValidatedBody(BaseModel):
+    name: str
+
+    @field_validator("name")
+    @classmethod
+    def reject_with_custom_error(cls, value: str) -> str:
+        raise PydanticCustomError(
+            "custom_code",
+            "custom message includes {value}",
+            {"value": value},
+        )
 
 
 def _validation_app(config: FastAPIProblemConfig | None = None) -> FastAPI:
@@ -445,6 +469,14 @@ def _validation_app(config: FastAPIProblemConfig | None = None) -> FastAPI:
 
     @app.post("/check")
     def check(body: _SecretValidatedBody) -> dict[str, str]:
+        return {"name": body.name}
+
+    @app.post("/assert")
+    def check_assert(body: _AssertionValidatedBody) -> dict[str, str]:
+        return {"name": body.name}
+
+    @app.post("/custom")
+    def check_custom(body: _CustomErrorValidatedBody) -> dict[str, str]:
         return {"name": body.name}
 
     return app
@@ -474,6 +506,16 @@ def test_validation_detail_transform_on_config_is_applied() -> None:
     assert "planted-secret-input" not in response.text
     body = response.json()
     assert body["errors"][0]["detail"] == "value_error: safe summary"
+
+
+def test_validation_assertion_and_custom_error_details_are_safe_by_default() -> None:
+    client = TestClient(_validation_app())
+    for path in ("/assert", "/custom"):
+        response = client.post(path, json={"name": "planted-secret-input"})
+        assert response.status_code == 422, path
+        assert "planted-secret-input" not in response.text, path
+        body = response.json()
+        assert body["errors"][0]["detail"] == "Invalid value", (path, body)
 
 
 def test_unhandled_error_hides_exception_and_logs_route_template(

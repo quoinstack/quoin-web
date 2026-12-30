@@ -280,6 +280,31 @@ def test_flatten_field_errors_handles_locations_defaults_and_prefix() -> None:
     assert empty_transform[0]["detail"] == "Invalid value"
 
 
+def test_flatten_field_errors_default_safe_for_custom_validator_codes() -> None:
+    flattened = flatten_field_errors(
+        [
+            {
+                "loc": ("body", "name"),
+                "type": "assertion_error",
+                "msg": "Assertion failed, bad value planted-input",
+            },
+            {
+                "loc": ("body", "name"),
+                "type": "custom_code",
+                "msg": "bad value planted-input",
+            },
+            {
+                "loc": ("body", "count"),
+                "type": "greater_than_equal",
+                "msg": "Input should be greater than or equal to 1",
+            },
+        ]
+    )
+    assert flattened[0]["detail"] == "Invalid value"
+    assert flattened[1]["detail"] == "Invalid value"
+    assert flattened[2]["detail"] == "Input should be greater than or equal to 1"
+
+
 def test_flatten_validation_error_accepts_errors_protocol() -> None:
     class _Validation:
         def errors(self) -> list[dict[str, Any]]:

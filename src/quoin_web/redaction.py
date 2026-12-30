@@ -80,9 +80,9 @@ def _key_prefix_pattern(vocabulary: str) -> str:
         r"(?P<prefix>(?:"
         rf"(?<![a-z0-9])[a-z0-9_.-]*?(?:{vocabulary})[a-z0-9_.-]*\s*[:=]\s*"
         r"|(?<![a-z0-9])(?:"
-        rf'"(?:\\.|[^"\\\n])*?(?:{vocabulary})(?:\\.|[^"\\\n])*?"'
+        rf'"(?:\\.|[^"\\\n:=])*?(?:{vocabulary})(?:\\.|[^"\\\n:=])*?"'
         r"|'"
-        rf"(?:\\.|[^'\\\n])*?(?:{vocabulary})(?:\\.|[^'\\\n])*?'"
+        rf"(?:\\.|[^'\\\n:=])*?(?:{vocabulary})(?:\\.|[^'\\\n:=])*?'"
         r")\s*[:=]\s*"
         r"))"
     )
@@ -97,13 +97,21 @@ _KEY_VALUE = re.compile(
     r"(?P<value>(?:(?:bearer|basic|digest|token|negotiate|ntlm)\s+)?"
     r"(?:\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|[^\s,;&\"']+))"
 )
-_URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://[^/\s:@]+):([^@\s/]+)@")
+# The password may contain a raw ``@`` (consume greedily up to the last
+# ``@`` before the host); a raw ``/``, ``?`` or ``#`` terminates the authority
+# per RFC 3986, so reserved characters in a password must be percent-encoded.
+_URL_USERINFO = re.compile(
+    r"(?i)\b(?P<scheme>[a-z][a-z0-9+.-]*://)"
+    r"(?P<user>[^/\s:@?#]+):(?P<password>[^/\s?#]+)@(?=[^/\s?#@]+)"
+)
 _BEARER = re.compile(r"(?i)\b(Bearer)\s+[A-Za-z0-9._~+/=-]+")
 _AUTH_SCHEME_LINE = re.compile(
     r"(?i)\b(?P<scheme>Digest|Negotiate|NTLM)\s+"
     r"(?=[A-Za-z0-9_-]+\s*=\s*)[^\r\n]+"
 )
-_QUOTED = re.compile(r"'([^'\\]|\\.)*'(?!\s*[:=])|\"([^\"\\]|\\.)*\"(?!\s*[:=])")
+_QUOTED = re.compile(r"'([^'\\]|\\.)*'|\"([^\"\\]|\\.)*\"")
+_QUOTED_KEY = re.compile(r"[A-Za-z0-9_.-]+")
+_AFTER_QUOTE_SEPARATOR = re.compile(r"\s*[:=]")
 _QUOTED_SECRET = re.compile(
     r"(?i)(token|secret|password|passwd|pwd|credential|api[_-]?key|bearer|"
     r"authorization|cookie|master[_-]?key|database[_-]?url|private[_-]?key)"
@@ -206,22 +214,25 @@ class LogExemption:
                 and len(record.args) == 1
             ):
                 prefix, suffix = self.message_template.split("%s", 1)
-                value = str(record.args[0])
-                return policy.redact_text(prefix) + value + policy.redact_text(suffix)
+                token, tail = _split_protected_token(str(record.args[0]))
+                redacted_tail = policy.redact_text(tail) if tail else ""
+                return (
+                    policy.redact_text(prefix) + token + redacted_tail + policy.redact_text(suffix)
+                )
             return policy.redact_text(record.getMessage())
         assert self.message_prefix is not None
         rendered = record.getMessage()
         if not rendered.startswith(self.message_prefix):
             return None
-        remainder = rendered[len(self.message_prefix) :]
-        match = _EXEMPT_TOKEN_FIELD.match(remainder)
-        if match is None:
-            token = ""
-            tail = remainder
-        else:
-            token = match.group(0)
-            tail = remainder[match.end() :]
+        token, tail = _split_protected_token(rendered[len(self.message_prefix) :])
         return f"{self.message_prefix}{token}{policy.redact_text(tail) if tail else ''}"
+
+
+def _split_protected_token(text: str) -> tuple[str, str]:
+    match = _EXEMPT_TOKEN_FIELD.match(text)
+    if match is None:
+        return "", text
+    return match.group(0), text[match.end() :]
 
 
 def _compile_sensitive_key(extra_sensitive_keys: tuple[str, ...]) -> re.Pattern[str]:
@@ -262,6 +273,10 @@ class RedactionPolicy:
     def _redact_quoted(self, match: re.Match[str]) -> str:
         literal = match.group(0)
         inner = literal[1:-1]
+        if _QUOTED_KEY.fullmatch(inner) is not None and _AFTER_QUOTE_SEPARATOR.match(
+            match.string[match.end() :]
+        ):
+            return literal
         if _QUOTED_SECRET.search(inner) or len(inner) > self.max_quoted_literal:
             return self.placeholder
         return literal
@@ -269,7 +284,10 @@ class RedactionPolicy:
     def redact_text(self, text: str) -> str:
         """Scrub credential-shaped values from free text."""
         placeholder = self.placeholder
-        redacted = _URL_USERINFO.sub(lambda match: f"{match.group(1)}:{placeholder}@", text)
+        redacted = _URL_USERINFO.sub(
+            lambda match: f"{match.group('scheme')}{match.group('user')}:{placeholder}@",
+            text,
+        )
         redacted = _BEARER.sub(lambda match: f"{match.group(1)} {placeholder}", redacted)
         redacted = _AUTH_SCHEME_LINE.sub(
             lambda match: f"{match.group('scheme')} {placeholder}", redacted
@@ -383,8 +401,14 @@ class RedactionFilter(logging.Filter):
             record.args = {
                 str(key): policy.redact_value(value, str(key)) for key, value in record.args.items()
             }
-        if record.exc_text:
+        if record.exc_info and record.exc_info[0] is not None and not record.exc_text:
+            record.exc_text = policy.redact_text(
+                logging.Formatter().formatException(record.exc_info)
+            )
+        elif record.exc_text:
             record.exc_text = policy.redact_text(record.exc_text)
+        if record.stack_info:
+            record.stack_info = policy.redact_text(str(record.stack_info))
         for key, value in list(record.__dict__.items()):
             if key == "request_id" or key in RESERVED or key.startswith("_"):
                 continue

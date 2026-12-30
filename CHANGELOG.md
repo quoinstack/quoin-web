@@ -33,6 +33,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - FastAPI `AppError` with status >= 500 suppresses message/field/error detail
   by default, using catalog description or safe internal detail unless
   `client_safe=True` is explicitly set.
+- Quoted/JSON redaction now consumes every quoted literal and distinguishes
+  identifier-like keys in the callback, so non-sensitive JSON/dict keys still
+  redact sensitive or overlong values and quoted credential phrases are
+  scrubbed.
+- `JsonFormatter` serializes redacted set/frozenset extras safely instead of
+  recursing in the JSON fallback callback.
+- Template `LogExemption` applies token-field extraction to the placeholder
+  argument, redacting appended credential text.
+- Validation detail safety covers all non-allowlisted validator/error codes
+  (`assertion_error`, `PydanticCustomError`, custom types) with
+  `default_detail`.
+- `RedactionFilter` formats and redacts fresh `exc_info` and `stack_info` so
+  plain formatters cannot leak traceback/stack secrets.
+- URL userinfo redaction consumes a raw `@` inside the password up to the last
+  `@` before the host; raw `/`, `?` and `#` follow RFC 3986 authority
+  boundaries and require percent-encoding in passwords.
 
 ## [0.1.0] - 2026-12-30
 

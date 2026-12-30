@@ -197,6 +197,38 @@ def test_json_and_python_dict_quoted_keys_are_redacted() -> None:
         assert "[REDACTED]" in redacted
 
 
+def test_non_sensitive_quoted_keys_still_redact_their_values() -> None:
+    overlong = "a" * 70
+    cases = [
+        ('{"note": "my token is abc123"}', "abc123", "note", False),
+        ('{"note": "password=hunter2: 1"}', "hunter2", "note", False),
+        ("{'note': 'my token is abc123'}", "abc123", "note", False),
+        (f'{{"note": "{overlong}"}}', overlong, "note", False),
+        ("he said 'password=abc': x", "abc", "password=abc", True),
+        ("he said 'password=abc: 1' end", "abc", "password=abc", True),
+    ]
+    for raw, secret, marker, marker_redacted in cases:
+        redacted = redact_text(raw)
+        assert secret not in redacted, (raw, redacted)
+        assert "[REDACTED]" in redacted, (raw, redacted)
+        if marker_redacted:
+            assert marker not in redacted, (raw, redacted)
+        else:
+            assert marker in redacted, (raw, redacted)
+
+
+def test_url_userinfo_raw_at_and_percent_encoded_boundaries() -> None:
+    assert redact_text("postgres://user:p@ss@host/db") == "postgres://user:[REDACTED]@host/db"
+    assert redact_text("postgres://user:p%2Fw@host/db") == "postgres://user:[REDACTED]@host/db"
+    assert redact_text("postgres://user:pa:ss@host:5432/db") == (
+        "postgres://user:[REDACTED]@host:5432/db"
+    )
+    # Raw "/", "?" and "#" terminate the URI authority per RFC 3986; reserved
+    # characters in a password must be percent-encoded (%2F/%3F/%23).
+    assert redact_text("postgres://user:p/w@host/db") == "postgres://user:p/w@host/db"
+    assert redact_text("https://host:8080/path@x") == "https://host:8080/path@x"
+
+
 def test_authorization_and_header_schemes_are_redacted_whole() -> None:
     cases = [
         ("Authorization: Token abc.def-123", ("abc.def-123",)),
@@ -418,6 +450,25 @@ def test_prefix_exemption_redacts_remainder_and_keeps_only_token_field() -> None
     assert record.getMessage() == "setup_token=tok-2 password=[REDACTED]"
     assert record.api_key == "[REDACTED]"
     assert record.exc_text == "password=[REDACTED]"
+
+
+def test_template_exemption_extracts_token_and_redacts_arg_remainder() -> None:
+    policy = RedactionPolicy(
+        exemptions=(LogExemption("app.setup", message_template="setup_token=%s"),)
+    )
+    formatter = JsonFormatter(service="myapp", version="1.0", policy=policy)
+    record = _record("app.setup", "setup_token=%s", ("tok-123 password=arg-leak",))
+    message = json.loads(formatter.format(record))["message"]
+    assert message == "setup_token=tok-123 password=[REDACTED]"
+
+    other = _record("app.setup", "setup_token=%s", ("tok-456 other_token=other-leak",))
+    other_message = json.loads(formatter.format(other))["message"]
+    assert other_message == "setup_token=tok-456 other_token=[REDACTED]"
+
+    filter_ = RedactionFilter(policy=policy)
+    filtered = _record("app.setup", "setup_token=%s", ("tok-789 password=filter-leak",))
+    assert filter_.filter(filtered) is True
+    assert filtered.getMessage() == "setup_token=tok-789 password=[REDACTED]"
 
 
 def test_reserved_contains_uvicorn_rendering_hint() -> None:

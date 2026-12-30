@@ -46,6 +46,91 @@ _RESERVED_KEYS = frozenset(
     {"type", "title", "status", "detail", "instance", "code", "request_id", "errors"}
 )
 DEFAULT_LOCATION_PREFIXES = frozenset({"body", "query", "path", "header", "cookie"})
+
+#: Built-in Pydantic/FastAPI validation codes whose messages are static and do
+#: not interpolate submitted input. Any other code (value_error,
+#: assertion_error, PydanticCustomError types, ...) uses ``default_detail`` by
+#: default so a custom validator cannot echo the input into a 422 response.
+SAFE_VALIDATION_ERROR_CODES: frozenset[str] = frozenset(
+    {
+        "bool_parsing",
+        "bool_type",
+        "bytes_too_long",
+        "bytes_too_short",
+        "bytes_type",
+        "callable_type",
+        "date_from_datetime_parsing",
+        "date_parsing",
+        "date_type",
+        "datetime_from_date_parsing",
+        "datetime_parsing",
+        "datetime_type",
+        "decimal_max_digits",
+        "decimal_max_places",
+        "decimal_parsing",
+        "decimal_type",
+        "decimal_whole_digits",
+        "dict_type",
+        "enum",
+        "extra_forbidden",
+        "finite_number",
+        "float_parsing",
+        "float_too_big",
+        "float_too_small",
+        "float_type",
+        "frozen_field",
+        "frozen_instance",
+        "frozenset_type",
+        "greater_than",
+        "greater_than_equal",
+        "int_from_float",
+        "int_parsing",
+        "int_parsing_size",
+        "int_too_big",
+        "int_too_small",
+        "int_type",
+        "int_unsigned",
+        "invalid_key",
+        "iterable_type",
+        "json_invalid",
+        "json_type",
+        "less_than",
+        "less_than_equal",
+        "list_too_long",
+        "list_too_short",
+        "list_type",
+        "literal_error",
+        "missing",
+        "model_attributes_type",
+        "model_type",
+        "multiple_of",
+        "pattern_mismatch",
+        "set_type",
+        "string_ascii",
+        "string_pattern_mismatch",
+        "string_too_long",
+        "string_too_short",
+        "string_type",
+        "string_unicode",
+        "time_delta_parsing",
+        "time_delta_type",
+        "time_parsing",
+        "time_type",
+        "tuple_type",
+        "tuple_variable_length",
+        "union_tag_invalid",
+        "union_tag_not_found",
+        "unexpected_keyword_argument",
+        "url_parsing",
+        "url_scheme",
+        "url_syntax_violation",
+        "url_too_long",
+        "url_type",
+        "uuid_parsing",
+        "uuid_type",
+        "uuid_version",
+    }
+)
 _HEADER_NAME_RE = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
 
 
@@ -205,7 +290,7 @@ def flatten_field_errors(
         transform = policy.detail_transform
         if transform is not None:
             detail = redact_text(transform(detail, code))
-        elif code == "value_error":
+        elif code not in SAFE_VALIDATION_ERROR_CODES:
             detail = policy.default_detail
         else:
             detail = redact_text(detail)
