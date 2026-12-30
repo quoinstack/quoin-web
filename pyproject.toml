@@ -1,0 +1,75 @@
+[project]
+name = "quoin-web"
+version = "0.1.0"
+description = "Shared structured logging, secret redaction, request-id correlation and RFC 9457 problem envelopes, with an optional FastAPI adapter."
+readme = "README.md"
+requires-python = ">=3.14"
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["logging", "redaction", "request-id", "rfc9457", "problem-details", "fastapi", "asgi"]
+classifiers = [
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Typing :: Typed",
+]
+dependencies = []
+
+[project.optional-dependencies]
+fastapi = ["fastapi>=0.168.1,<1"]
+
+[project.urls]
+Homepage = "https://github.com/quoinstack/quoin-web"
+Source = "https://github.com/quoinstack/quoin-web"
+Changelog = "https://github.com/quoinstack/quoin-web/blob/main/CHANGELOG.md"
+Issues = "https://github.com/quoinstack/quoin-web/issues"
+
+[dependency-groups]
+dev = [
+    "fastapi>=0.168.1,<1",
+    "httpx>=0.28.1,<1",
+    "mypy>=2.4,<3",
+    "pytest>=9.2,<10",
+    "pytest-cov>=7,<8",
+    "ruff>=0.17.6,<1",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.17,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = "src"
+module-name = "quoin_web"
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "UP", "B", "C4"]
+
+[tool.mypy]
+python_version = "3.14"
+strict = true
+files = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = [
+    "--cov=quoin_web",
+    "--cov-branch",
+    "--cov-report=term-missing",
+    "--cov-fail-under=95",
+]
+
+[tool.coverage.run]
+branch = true
+source = ["quoin_web"]
+
+[tool.coverage.report]
+show_missing = true
+exclude_also = [
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+]

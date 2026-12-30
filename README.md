@@ -1,0 +1,265 @@
+# quoin-web
+
+Shared logging, secret redaction, request-id correlation and RFC 9457
+(`application/problem+json`) problem-envelope primitives for the Quoin
+ecosystem's Python applications, plus an optional FastAPI adapter. The core
+package is standard library only; web framework types are isolated in
+`quoin_web.fastapi` behind the optional `fastapi` extra. Hosts keep their own
+service identity, error catalogs, application error codes, status maps,
+redaction exemptions and OpenAPI descriptions.
+
+## Status
+
+Distribution: [quoin-web on PyPI](https://pypi.org/project/quoin-web/).
+Release history: [CHANGELOG.md](CHANGELOG.md). Releases are cut from the
+`quoin-web-v<version>` tag and published by Trusted Publishing from the
+protected `pypi-quoin-web` environment (ADR 0012); this README makes no claim
+about a current release version.
+
+## Installation
+
+Requires Python >= 3.14. The core package has zero runtime dependencies
+(standard library only) and is typed (`py.typed`).
+
+```sh
+uv add quoin-web
+# or
+pip install quoin-web
+```
+
+The optional FastAPI adapter needs the `fastapi` extra:
+
+```sh
+uv add "quoin-web[fastapi]"
+# or
+pip install "quoin-web[fastapi]"
+```
+
+Host projects exact-pin the release they consume. To work from a checkout,
+lock and install the development environment with `uv sync --frozen` (see
+`AGENTS.md` for the authoritative command list).
+
+## Logging, redaction and request ids
+
+```python
+from quoin_web import (
+    JsonFormatter,
+    LogExemption,
+    RedactionPolicy,
+    RequestIdMiddleware,
+    configure_logging,
+)
+
+# The host owns service identity and any intentional bootstrap exemption.
+policy = RedactionPolicy(
+    placeholder="[REDACTED]",
+    exemptions=(
+        LogExemption(
+            logger_name="myapp.setup",
+            message_template="setup_token=%s",
+        ),
+    ),
+)
+configure_logging("INFO", service="myapp", version="1.2.3", policy=policy)
+
+# `app` is the host's raw ASGI application.
+app = RequestIdMiddleware(app)
+```
+
+Every JSON line carries `timestamp` (RFC 3339 UTC), `level`, `logger`,
+`service`, `version` and `message`, plus `request_id` only while one is bound,
+`exception`/`stack` when present and redacted caller `extra=` fields. Extras
+can never overwrite the core vocabulary fields. `JsonFormatter` redacts
+rendered messages, exception and stack text, and `RedactionFilter` redacts
+arguments, `exc_text` and extras at the source; both use the same
+`RedactionPolicy`.
+
+### Redaction policy
+
+`RedactionPolicy` defaults are fail-closed:
+
+- URL userinfo (`scheme://user:password@host`), `Bearer` tokens, sensitive
+  `key=value` / `key: value` pairs (quoted or unquoted) and credential-looking
+  or overly long quoted literals are replaced with the placeholder.
+- Mapping keys that name credentials (tokens, secrets, passwords, credentials,
+  authorization, API keys, cookies, sessions, CSRF, master keys, database
+  URLs, private keys) hide the whole value wholesale; nested mappings, lists,
+  tuples and sets keep their container types while values are scrubbed.
+- There are **no default exemptions**. A host that intentionally logs a
+  one-time bootstrap token must add an exact `LogExemption` matching that
+  logger and message template/prefix; everything else is redacted.
+- Extend with `RedactionRule(pattern, replacement)` where `{placeholder}`
+  expands to the policy placeholder, `extra_sensitive_keys=("my_secret_name",)`,
+  or override `sensitive_key_pattern` and `placeholder`.
+
+### Request-id correlation
+
+`valid_request_id` accepts a bounded ASCII token (default max length 128, no
+whitespace/control characters, configurable regex `pattern` or callable
+`validator` hook; either hook can only tighten the base safety guard).
+`normalize_request_id` echoes a valid trimmed inbound id or calls the
+`generator` hook (a fresh UUID by default); a generator that returns an invalid
+id raises `ValueError`.
+
+`RequestIdMiddleware` is raw ASGI (no Starlette/FastAPI types). It binds the id
+in `request_id_var` and `scope["state"]["request_id"]` for the request,
+replaces any downstream `x-request-id` header with exactly one value, resets
+the contextvar in `finally`, and handles HTTP and WebSocket scopes (lifespan
+passes through). If an exception escapes before the HTTP response starts, the
+configurable `error_responder` hook produces the 500 problem response (with
+the request id header/body) and the exception is still re-raised.
+`RequestIdFilter` stamps bound ids onto log records and removes spoofed caller
+extras.
+
+## Problem envelope
+
+```python
+from quoin_web import (
+    ErrorSpec,
+    ProblemPolicy,
+    build_problem_response,
+    flatten_field_errors,
+    problem_payload,
+)
+
+policy = ProblemPolicy(
+    type_uri=lambda code: f"urn:example:problem:{code}",
+    title_overrides={422: "Validation error"},
+    code_overrides={429: "rate_limited"},
+    path_redactor=lambda path: path,  # host-owned path policy hook
+    request_id_provider=None,  # default reads request_id_var
+)
+payload = problem_payload(
+    status=422,
+    detail="Request validation failed.",
+    code="validation_error",
+    instance="/api/items",
+    errors=flatten_field_errors(
+        [{"loc": ("body", "name"), "type": "missing", "msg": "Field required"}]
+    ),
+    policy=policy,
+)
+response = build_problem_response(
+    status=422,
+    detail="Request validation failed.",
+    code="validation_error",
+    instance="/api/items",
+    errors=payload.get("errors"),
+    policy=policy,
+)
+```
+
+The envelope carries RFC 9457 members `type`, `title`, `status`, optional
+`detail` and optional `instance`, plus the ecosystem extensions `code`,
+optional `request_id` and optional `errors` (`{field, code, detail}`). Helpers:
+
+- `problem_payload`, `problem_bytes`, `problem_headers` and
+  `build_problem_response` / `ProblemResponse` for JSON responses and raw-ASGI
+  middlewares.
+- `status_title` (`title_for_status`) and `status_code`
+  (`error_code_for_status`) with default HTTP status phrases and a generic
+  status-code map, overridable per `ProblemPolicy`.
+- `flatten_field_errors`, `flatten_validation_error`, `flatten_fields`,
+  `validation_detail`, `LocationPolicy` and `FieldError` for validation
+  flattening without echoing submitted input.
+- `ErrorSpec` describes catalog entries; no application codes live in this
+  package.
+
+## Optional FastAPI adapter
+
+Install the `fastapi` extra, then inject the host's own catalog and policy:
+
+```python
+from fastapi import FastAPI
+
+from quoin_web import ErrorSpec, LocationPolicy
+from quoin_web.fastapi import (
+    AppError,
+    FastAPIProblemConfig,
+    app_error,
+    error_responses,
+    register_exception_handlers,
+)
+
+CATALOG = {
+    "widget_conflict": ErrorSpec(409, "Widget conflict", "The widget is busy."),
+    "validation_error": ErrorSpec(422, "Validation error", "Request validation failed."),
+    "internal_error": ErrorSpec(500, "Internal server error", "Unexpected error."),
+}
+config = FastAPIProblemConfig(
+    catalog=CATALOG,
+    type_prefix="urn:example:problem:",
+    status_titles={422: "Validation error"},
+    validation_location_policy=LocationPolicy(fallback_field="body"),
+    headers={"Cache-Control": "no-store"},
+)
+app = FastAPI()
+register_exception_handlers(app, config=config)
+
+
+@app.get("/widgets", responses=error_responses(404, 409, 422, config=config))
+def widgets() -> list[str]:
+    raise app_error("widget_conflict", "The widget is busy.", catalog=CATALOG)
+```
+
+`AppError` accepts an explicit code/message/status plus optional title,
+`fields` (mapping flattened to field errors), `errors` (`FieldError` or
+mappings), headers and `field_code`. `app_error(...)` builds from a catalog so
+status/title cannot drift; unknown codes raise `KeyError` and a catalog code
+with no fixed status raises `ValueError`. `register_exception_handlers` maps
+`AppError`, Starlette/FastAPI `HTTPException`, `RequestValidationError` and
+unhandled exceptions to the one problem envelope. Unhandled failures log only
+the matched route template and exception class; the fixed 500 body never
+contains exception text. `error_responses` builds OpenAPI response docs with
+`ProblemDetail`/`ProblemFieldError` schemas and derives statuses from the
+injected catalog when no explicit statuses are passed.
+
+## Configuration
+
+None from the environment: all identity, policy, catalog, status-map,
+location, header and request-id settings are explicit arguments. There is no
+global state beyond logging/contextvar registration helpers, no default secret
+and no import-time logging configuration. The core import graph never pulls in
+FastAPI, Starlette, Pydantic, SQLAlchemy or a host application.
+
+## Links
+
+- PyPI: <https://pypi.org/project/quoin-web/>
+- Source, issues and releases: <https://github.com/quoinstack/quoin-web>
+- Changelog: [CHANGELOG.md](CHANGELOG.md)
+- License: [LICENSE](LICENSE) (MIT)
+
+## Layout
+
+- `src/quoin_web/` -- the typed import package (`py.typed`).
+  - `redaction.py` -- `RedactionPolicy`, `RedactionRule`, `LogExemption`,
+    `RedactionFilter`, `DEFAULT_POLICY`, `redact_text`, `redact_value`.
+  - `request_id.py` -- `request_id_var`, `RequestIdFilter`,
+    `RequestIdMiddleware`, validation/generation helpers and ASGI type aliases.
+  - `logging_config.py` -- `JsonFormatter`, `configure_logging`,
+    `uvicorn_log_config`, `CORE_KEYS`, `MANAGED_LOGGERS`.
+  - `problems.py` -- RFC 9457 envelope helpers, `ProblemPolicy`,
+    `LocationPolicy`, `ErrorSpec`, `FieldError`, `ProblemResponse`.
+  - `fastapi.py` -- optional `AppError`, config, handlers, response helper and
+    `error_responses` OpenAPI builder.
+- `tests/` -- API/import-graph, redaction/security, raw-ASGI middleware,
+  logging, problem envelope and FastAPI adapter tests.
+- `.github/workflows/` -- CI and the tag-gated Trusted Publishing workflow.
+
+## Ecosystem integration
+
+Optional and additive. Hosts consume a published release as an exact pin and
+adopt it one host at a time; nothing here imports a host or hard-codes a host
+error catalog. The core stays framework-free while FastAPI hosts opt into the
+adapter extra.
+
+## Verification
+
+The checks CI runs (see `AGENTS.md` for the authoritative commands):
+`uv lock --check`, `uv sync --frozen`, `ruff check`, `ruff format --check`,
+`mypy` (strict), `pytest` with branch coverage at or above 95%, and
+`uv build --no-sources` plus a wheel/sdist content inspection.
+
+## License
+
+MIT -- see [LICENSE](LICENSE).
