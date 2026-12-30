@@ -98,11 +98,12 @@ _KEY_VALUE = re.compile(
     r"(?:\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|[^\s,;&\"']+))"
 )
 # The password may contain a raw ``@`` (consume greedily up to the last
-# ``@`` before the host); a raw ``/``, ``?`` or ``#`` terminates the authority
-# per RFC 3986, so reserved characters in a password must be percent-encoded.
+# ``@`` before the authority delimiter/end, including truncated URLs with no
+# host); a raw ``/``, ``?`` or ``#`` terminates the authority per RFC 3986,
+# so reserved characters in a password must be percent-encoded.
 _URL_USERINFO = re.compile(
     r"(?i)\b(?P<scheme>[a-z][a-z0-9+.-]*://)"
-    r"(?P<user>[^/\s:@?#]+):(?P<password>[^/\s?#]+)@(?=[^/\s?#@]+)"
+    r"(?P<user>[^/\s:@?#]+):(?P<password>[^/\s?#]+)@"
 )
 _BEARER = re.compile(r"(?i)\b(Bearer)\s+[A-Za-z0-9._~+/=-]+")
 _AUTH_SCHEME_LINE = re.compile(

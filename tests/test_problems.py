@@ -242,6 +242,14 @@ def test_location_policy_defaults_and_customization() -> None:
     assert custom.field_for(("payload", "field")) == "field"
     assert custom.field_for(("body", "field")) == "body.field"
     assert custom.field_for(("payload",)) == "root"
+    assert policy.field_for(("body", "submitted-extra"), error_code="extra_forbidden") == "<extra>"
+    assert (
+        policy.field_for(
+            ("body", "nested", "submitted-extra"),
+            error_code="extra_forbidden",
+        )
+        == "nested.<extra>"
+    )
 
 
 def test_flatten_field_errors_handles_locations_defaults_and_prefix() -> None:
@@ -298,11 +306,72 @@ def test_flatten_field_errors_default_safe_for_custom_validator_codes() -> None:
                 "type": "greater_than_equal",
                 "msg": "Input should be greater than or equal to 1",
             },
+            {
+                "loc": ("body", "kind"),
+                "type": "union_tag_invalid",
+                "msg": "Input tag 'planted-tag-key' does not match 'a', 'b'",
+            },
+            {
+                "loc": ("body", "id"),
+                "type": "uuid_parsing",
+                "msg": "Input should be a valid UUID, invalid character: found `Z` at 0",
+            },
+            {
+                "loc": ("body", "n"),
+                "type": "int_parsing",
+                "msg": "Input should be a valid integer",
+            },
         ]
     )
     assert flattened[0]["detail"] == "Invalid value"
     assert flattened[1]["detail"] == "Invalid value"
     assert flattened[2]["detail"] == "Input should be greater than or equal to 1"
+    assert flattened[3]["detail"] == "Invalid value"
+    assert flattened[4]["detail"] == "Invalid value"
+    assert flattened[5]["detail"] == "Invalid value"
+
+
+def test_extra_forbidden_field_paths_are_sanitized_and_transformable() -> None:
+    errors = [
+        {
+            "loc": ("body", "planted-tag-key"),
+            "type": "extra_forbidden",
+            "msg": "Extra inputs are not permitted",
+        },
+        {
+            "loc": ("body", "nested", "planted-nested-key"),
+            "type": "extra_forbidden",
+            "msg": "Extra inputs are not permitted",
+        },
+    ]
+    flattened = flatten_field_errors(errors)
+    assert flattened == [
+        {
+            "field": "<extra>",
+            "code": "extra_forbidden",
+            "detail": "Extra inputs are not permitted",
+        },
+        {
+            "field": "nested.<extra>",
+            "code": "extra_forbidden",
+            "detail": "Extra inputs are not permitted",
+        },
+    ]
+    assert "planted" not in repr(flattened)
+
+    custom = flatten_field_errors(
+        errors[0:1],
+        location_policy=LocationPolicy(
+            extra_field_placeholder="<unknown>",
+            field_transform=lambda field, code: f"{code}:{field}",
+        ),
+    )
+    assert custom[0]["field"] == "extra_forbidden:<unknown>"
+    fallback = flatten_field_errors(
+        errors[0:1],
+        location_policy=LocationPolicy(field_transform=lambda _field, _code: ""),
+    )
+    assert fallback[0]["field"] == "body"
 
 
 def test_flatten_validation_error_accepts_errors_protocol() -> None:

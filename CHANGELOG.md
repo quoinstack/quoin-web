@@ -49,6 +49,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - URL userinfo redaction consumes a raw `@` inside the password up to the last
   `@` before the host; raw `/`, `?` and `#` follow RFC 3986 authority
   boundaries and require percent-encoding in passwords.
+- Tightened `SAFE_VALIDATION_ERROR_CODES` to static built-in messages only:
+  removed `union_tag_invalid`, `uuid_parsing` and parsing/coercion codes that
+  can interpolate input; discriminated-union tags and invalid UUID characters
+  now fall back to `default_detail`.
+- `extra_forbidden` validation field paths replace the submitted extra key
+  with `LocationPolicy.extra_field_placeholder` (default `<extra>`) and expose
+  a `field_transform` hook for host-specific field path redaction.
+- Truncated/hostless URL userinfo (`postgres://user:secret@`,
+  `postgres://user:secret@/`, `postgres://user:secret@?x`) is now redacted.
 
 ## [0.1.0] - 2026-12-30
 

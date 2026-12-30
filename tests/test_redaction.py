@@ -229,6 +229,14 @@ def test_url_userinfo_raw_at_and_percent_encoded_boundaries() -> None:
     assert redact_text("https://host:8080/path@x") == "https://host:8080/path@x"
 
 
+def test_url_userinfo_truncated_or_hostless_urls_are_redacted() -> None:
+    assert redact_text("postgres://user:secret@") == "postgres://user:[REDACTED]@"
+    assert redact_text("postgres://user:secret@/") == "postgres://user:[REDACTED]@/"
+    assert redact_text("postgres://user:secret@?x=1") == ("postgres://user:[REDACTED]@?x=1")
+    assert redact_text("postgres://user:secret@#frag") == ("postgres://user:[REDACTED]@#frag")
+    assert redact_text("postgres://user:p@ss@") == "postgres://user:[REDACTED]@"
+
+
 def test_authorization_and_header_schemes_are_redacted_whole() -> None:
     cases = [
         ("Authorization: Token abc.def-123", ("abc.def-123",)),

@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from typing import Any
+from typing import Annotated, Any, Literal
+from uuid import UUID
 
 import pytest
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic_core import PydanticCustomError
 from starlette.requests import Request as StarletteRequest
 
@@ -463,6 +464,29 @@ class _CustomErrorValidatedBody(BaseModel):
         )
 
 
+class _Cat(BaseModel):
+    kind: Literal["cat"]
+    name: str
+
+
+class _Dog(BaseModel):
+    kind: Literal["dog"]
+    name: str
+
+
+class _PetBody(BaseModel):
+    pet: Annotated[_Cat | _Dog, Field(discriminator="kind")]
+
+
+class _UuidBody(BaseModel):
+    pet_id: UUID
+
+
+class _ExtraForbiddenBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str
+
+
 def _validation_app(config: FastAPIProblemConfig | None = None) -> FastAPI:
     app = FastAPI()
     register_exception_handlers(app, config=config)
@@ -477,6 +501,18 @@ def _validation_app(config: FastAPIProblemConfig | None = None) -> FastAPI:
 
     @app.post("/custom")
     def check_custom(body: _CustomErrorValidatedBody) -> dict[str, str]:
+        return {"name": body.name}
+
+    @app.post("/pet")
+    def check_pet(body: _PetBody) -> dict[str, str]:
+        return {"name": body.pet.name}
+
+    @app.post("/uuid")
+    def check_uuid(body: _UuidBody) -> dict[str, str]:
+        return {"id": str(body.pet_id)}
+
+    @app.post("/extra")
+    def check_extra(body: _ExtraForbiddenBody) -> dict[str, str]:
         return {"name": body.name}
 
     return app
@@ -516,6 +552,44 @@ def test_validation_assertion_and_custom_error_details_are_safe_by_default() -> 
         assert "planted-secret-input" not in response.text, path
         body = response.json()
         assert body["errors"][0]["detail"] == "Invalid value", (path, body)
+
+
+def test_discriminated_union_tag_and_uuid_parsing_inputs_are_not_echoed() -> None:
+    client = TestClient(_validation_app())
+    response = client.post(
+        "/pet",
+        json={"pet": {"kind": "planted-tag-key", "name": "Milo"}},
+    )
+    assert response.status_code == 422
+    assert "planted-tag-key" not in response.text
+    pet_body = response.json()
+    assert pet_body["errors"][0]["code"] == "union_tag_invalid"
+    assert pet_body["errors"][0]["detail"] == "Invalid value"
+    assert pet_body["errors"][0]["field"] == "pet"
+
+    uuid_response = client.post("/uuid", json={"pet_id": "ZZZ-planted-uuid-secret"})
+    assert uuid_response.status_code == 422
+    assert "found" not in uuid_response.text
+    assert "uuid-secret" not in uuid_response.text
+    uuid_body = uuid_response.json()
+    assert uuid_body["errors"][0]["code"] == "uuid_parsing"
+    assert uuid_body["errors"][0]["detail"] == "Invalid value"
+
+
+def test_extra_forbidden_field_path_does_not_echo_submitted_key() -> None:
+    response = TestClient(_validation_app()).post(
+        "/extra",
+        json={"name": "ok", "planted-tag-key": "planted-value-secret"},
+    )
+    assert response.status_code == 422
+    assert "planted-tag-key" not in response.text
+    assert "planted-value-secret" not in response.text
+    body = response.json()
+    assert body["errors"][0] == {
+        "field": "<extra>",
+        "code": "extra_forbidden",
+        "detail": "Extra inputs are not permitted",
+    }
 
 
 def test_unhandled_error_hides_exception_and_logs_route_template(

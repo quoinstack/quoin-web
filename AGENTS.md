@@ -58,19 +58,22 @@ stays standalone and never imports a host application.
   supplied by the host, never wildcard or implicit; they protect only the
   token field (including template arguments) and never exempt arguments,
   exception text or extras. URL userinfo follows RFC 3986 authority
-  boundaries (reserved password characters must be percent-encoded).
+  boundaries (reserved password characters must be percent-encoded; truncated
+  hostless URLs still redact the userinfo).
 - Request ids are bounded, ASCII, printable, whitespace-free and validated
   before they reach headers, logs or state; an invalid generator raises instead
   of emitting an unsafe id. Middleware resets contextvars in `finally`,
   replaces downstream duplicate headers and re-raises downstream exceptions.
 - Problem responses never echo submitted input or exception text: validation
-  details use an allowlist of built-in Pydantic codes with `default_detail`
-  for custom validator/error types (or an injected transform), `AppError` 5xx
-  responses default to catalog/safe detail (explicit `client_safe=True` opt-in
-  required), and headers are validated for RFC 9110 names and control-free
-  values. The core middleware 500 response omits the raw path. `AppError`
-  catalog resolution is injectable; the unhandled-500 log line records only
-  the route template and exception class.
+  details use a strict allowlist of static built-in Pydantic codes with
+  `default_detail` for parsing/union/custom validator/error types (or an
+  injected transform); `extra_forbidden` field paths replace the submitted key
+  with `extra_field_placeholder` (customizable via `field_transform`);
+  `AppError` 5xx responses default to catalog/safe detail (explicit
+  `client_safe=True` opt-in required), and headers are validated for RFC 9110
+  names and control-free values. The core middleware 500 response omits the
+  raw path. `AppError` catalog resolution is injectable; the unhandled-500 log
+  line records only the route template and exception class.
 - Tests are behavioral and meaningful: every new branch gets a test, not just
   a coverage hit. Security tests plant secrets and assert they never appear in
   emitted log lines or error responses.

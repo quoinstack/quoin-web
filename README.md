@@ -85,11 +85,12 @@ arguments, `exc_text` and extras at the source; both use the same
   `Proxy-Authorization`, `X-API-Key`; including `Token`, `Digest`,
   `Negotiate`/`NTLM` multi-word values) are replaced with the placeholder.
   Userinfo handling follows RFC 3986 authority boundaries: a raw `@` inside a
-  password is redacted up to the last `@` before the host, while raw `/`, `?`
-  or `#` end the authority, so passwords containing those characters must be
-  percent-encoded (`%2F`, `%3F`, `%23`). Every quoted literal is consumed and
-  non-sensitive identifier-like keys are preserved while their values are
-  redacted.
+  password is redacted up to the last `@` before the authority delimiter or
+  end (including truncated/hostless URLs such as `scheme://user:secret@`),
+  while raw `/`, `?` or `#` end the authority, so passwords containing those
+  characters must be percent-encoded (`%2F`, `%3F`, `%23`). Every quoted
+  literal is consumed and non-sensitive identifier-like keys are preserved
+  while their values are redacted.
 - Sets/frozensets in log extras are redacted recursively and stringified by
   the JSON formatter's fallback callback so serialization stays safe without
   recursion.
@@ -183,12 +184,17 @@ optional `request_id` and optional `errors` (`{field, code, detail}`). Helpers:
   status-code map, overridable per `ProblemPolicy`.
 - `flatten_field_errors`, `flatten_validation_error`, `flatten_fields`,
   `validation_detail`, `LocationPolicy` and `FieldError` for validation
-  flattening without echoing submitted input. By default only allowlisted
-  built-in Pydantic validation codes keep their (credential-redacted)
-  messages; custom-validator/error codes such as `value_error`,
-  `assertion_error` and `PydanticCustomError` types use `default_detail`; a
-  custom `detail_transform` callable can override that policy (its output is
-  still redacted).
+  flattening without echoing submitted input. By default only a strict
+  allowlist of static built-in Pydantic validation codes keeps its
+  credential-redacted message; parsing/union codes that can interpolate input
+  (`union_tag_invalid`, `uuid_parsing`, `int_parsing`, `json_invalid`,
+  `url_parsing`, ...), custom-validator codes (`value_error`,
+  `assertion_error`) and `PydanticCustomError`/custom types use
+  `default_detail`. `LocationPolicy.detail_transform` can override the detail
+  policy (its output is still redacted). For `extra_forbidden` errors the
+  submitted extra key in the field path is replaced with
+  `extra_field_placeholder` (default `<extra>`); `LocationPolicy.field_transform`
+  can further allowlist/redact field paths.
 - `ErrorSpec` describes catalog entries; no application codes live in this
   package. Header names/values supplied to `problem_headers` /
   `build_problem_response` are validated as RFC 9110 tokens and control-free

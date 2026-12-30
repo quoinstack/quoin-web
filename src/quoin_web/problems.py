@@ -48,33 +48,29 @@ _RESERVED_KEYS = frozenset(
 DEFAULT_LOCATION_PREFIXES = frozenset({"body", "query", "path", "header", "cookie"})
 
 #: Built-in Pydantic/FastAPI validation codes whose messages are static and do
-#: not interpolate submitted input. Any other code (value_error,
-#: assertion_error, PydanticCustomError types, ...) uses ``default_detail`` by
-#: default so a custom validator cannot echo the input into a 422 response.
+#: not interpolate submitted input. Parsing/coercion errors that can include
+#: input details (``uuid_parsing``, ``union_tag_invalid``, ``*_parsing``,
+#: ``json_invalid``, ``url_parsing``/``url_syntax_violation``) are deliberately
+#: excluded, as are custom-validator codes (``value_error``,
+#: ``assertion_error``, ``PydanticCustomError`` types, ...). Any code outside
+#: this strict allowlist uses ``default_detail``.
 SAFE_VALIDATION_ERROR_CODES: frozenset[str] = frozenset(
     {
-        "bool_parsing",
         "bool_type",
         "bytes_too_long",
         "bytes_too_short",
         "bytes_type",
         "callable_type",
-        "date_from_datetime_parsing",
-        "date_parsing",
         "date_type",
-        "datetime_from_date_parsing",
-        "datetime_parsing",
         "datetime_type",
         "decimal_max_digits",
         "decimal_max_places",
-        "decimal_parsing",
         "decimal_type",
         "decimal_whole_digits",
         "dict_type",
         "enum",
         "extra_forbidden",
         "finite_number",
-        "float_parsing",
         "float_too_big",
         "float_too_small",
         "float_type",
@@ -84,15 +80,11 @@ SAFE_VALIDATION_ERROR_CODES: frozenset[str] = frozenset(
         "greater_than",
         "greater_than_equal",
         "int_from_float",
-        "int_parsing",
-        "int_parsing_size",
         "int_too_big",
         "int_too_small",
         "int_type",
         "int_unsigned",
-        "invalid_key",
         "iterable_type",
-        "json_invalid",
         "json_type",
         "less_than",
         "less_than_equal",
@@ -112,21 +104,15 @@ SAFE_VALIDATION_ERROR_CODES: frozenset[str] = frozenset(
         "string_too_short",
         "string_type",
         "string_unicode",
-        "time_delta_parsing",
         "time_delta_type",
-        "time_parsing",
         "time_type",
         "tuple_type",
         "tuple_variable_length",
-        "union_tag_invalid",
         "union_tag_not_found",
         "unexpected_keyword_argument",
-        "url_parsing",
         "url_scheme",
-        "url_syntax_violation",
         "url_too_long",
         "url_type",
-        "uuid_parsing",
         "uuid_type",
         "uuid_version",
     }
@@ -185,9 +171,14 @@ class LocationPolicy:
     """How validation locations become dotted request field paths.
 
     ``detail_transform`` receives ``(detail, error_type)`` and can replace the
-    default safe handling. By default custom-validator ``value_error`` messages
-    are replaced with ``default_detail`` (they may echo submitted input) and
-    every other message is passed through the credential redactor.
+    default safe handling. By default only static allowlisted messages pass
+    through credential redaction; non-allowlisted/custom-validator messages use
+    ``default_detail``.
+
+    For ``extra_forbidden`` errors the final location segment is the submitted
+    extra key, so it is replaced with ``extra_field_placeholder`` by default.
+    ``field_transform`` receives ``(field_path, error_type)`` for host-specific
+    field-path allowlisting/redaction after that default safe handling.
     """
 
     prefixes: frozenset[str] = DEFAULT_LOCATION_PREFIXES
@@ -196,11 +187,15 @@ class LocationPolicy:
     default_detail: str = "Invalid value"
     strip_value_error_prefix: bool = False
     detail_transform: Callable[[str, str], str] | None = None
+    extra_field_placeholder: str = "<extra>"
+    field_transform: Callable[[str, str], str] | None = None
 
-    def field_for(self, location: Sequence[object]) -> str:
+    def field_for(self, location: Sequence[object], *, error_code: str | None = None) -> str:
         parts = [str(part) for part in location]
         if parts and parts[0] in self.prefixes:
             parts = parts[1:]
+        if error_code == "extra_forbidden" and parts:
+            parts[-1] = self.extra_field_placeholder
         return ".".join(part for part in parts if part) or self.fallback_field
 
 
@@ -280,9 +275,11 @@ def flatten_field_errors(
             location = ()
         else:
             location = (raw_location,)
-        field_path = policy.field_for(location)
         raw_code = error.get("type")
         code = str(raw_code) if raw_code else policy.default_code
+        field_path = policy.field_for(location, error_code=code)
+        if policy.field_transform is not None:
+            field_path = policy.field_transform(field_path, code) or policy.fallback_field
         raw_message = error.get("msg")
         detail = str(raw_message) if raw_message else policy.default_detail
         if policy.strip_value_error_prefix:
