@@ -10,11 +10,14 @@ instance path redaction and the request-id provider.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from types import MappingProxyType
 from typing import Any, Protocol
+
+from quoin_web.redaction import redact_text
 
 PROBLEM_MEDIA_TYPE = "application/problem+json"
 PROBLEM_CONTENT_TYPE = PROBLEM_MEDIA_TYPE
@@ -43,6 +46,25 @@ _RESERVED_KEYS = frozenset(
     {"type", "title", "status", "detail", "instance", "code", "request_id", "errors"}
 )
 DEFAULT_LOCATION_PREFIXES = frozenset({"body", "query", "path", "header", "cookie"})
+_HEADER_NAME_RE = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
+
+
+def validate_header_name(name: str) -> str:
+    """Validate an RFC 9110 token header name; return it unchanged."""
+    if not isinstance(name, str) or not _HEADER_NAME_RE.fullmatch(name):
+        raise ValueError(f"invalid HTTP header name: {name!r}")
+    return name
+
+
+def validate_header_value(value: str) -> str:
+    """Reject CR/LF, other control characters and out-of-latin-1 values."""
+    if not isinstance(value, str):
+        raise ValueError(f"invalid HTTP header value: {value!r}")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F or 0x80 <= ord(ch) <= 0x9F for ch in value):
+        raise ValueError(f"invalid HTTP header value: {value!r}")
+    if any(ord(ch) > 0xFF for ch in value):
+        raise ValueError(f"invalid HTTP header value: {value!r}")
+    return value
 
 
 class _Unset:
@@ -75,13 +97,20 @@ class FieldError:
 
 @dataclass(frozen=True, slots=True)
 class LocationPolicy:
-    """How validation locations become dotted request field paths."""
+    """How validation locations become dotted request field paths.
+
+    ``detail_transform`` receives ``(detail, error_type)`` and can replace the
+    default safe handling. By default custom-validator ``value_error`` messages
+    are replaced with ``default_detail`` (they may echo submitted input) and
+    every other message is passed through the credential redactor.
+    """
 
     prefixes: frozenset[str] = DEFAULT_LOCATION_PREFIXES
     fallback_field: str = "body"
     default_code: str = "invalid"
     default_detail: str = "Invalid value"
     strip_value_error_prefix: bool = False
+    detail_transform: Callable[[str, str], str] | None = None
 
     def field_for(self, location: Sequence[object]) -> str:
         parts = [str(part) for part in location]
@@ -173,6 +202,15 @@ def flatten_field_errors(
         detail = str(raw_message) if raw_message else policy.default_detail
         if policy.strip_value_error_prefix:
             detail = detail.removeprefix("Value error, ")
+        transform = policy.detail_transform
+        if transform is not None:
+            detail = redact_text(transform(detail, code))
+        elif code == "value_error":
+            detail = policy.default_detail
+        else:
+            detail = redact_text(detail)
+        if not detail:
+            detail = policy.default_detail
         flattened.append({"field": field_path, "code": code, "detail": detail})
     return flattened
 
@@ -334,12 +372,17 @@ def problem_headers(
     extra: Mapping[str, str] | None = None,
 ) -> list[tuple[bytes, bytes]]:
     """Raw-ASGI headers for a pre-serialized problem body."""
+    validate_header_value(content_type)
+    if not content_type.isascii():
+        raise ValueError(f"content_type must be ASCII: {content_type!r}")
     headers: list[tuple[bytes, bytes]] = [
         (b"content-type", content_type.encode("ascii")),
         (b"content-length", str(len(body)).encode("ascii")),
     ]
     reserved = {b"content-type", b"content-length"}
     for name, value in (extra or {}).items():
+        validate_header_name(name)
+        validate_header_value(value)
         raw_name = name.lower().encode("latin-1")
         if raw_name in reserved:
             continue

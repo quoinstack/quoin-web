@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -33,6 +33,8 @@ from quoin_web.problems import (
     flatten_field_errors,
     flatten_fields,
     problem_payload,
+    validate_header_name,
+    validate_header_value,
 )
 from quoin_web.problems import status_code as fallback_status_code
 from quoin_web.problems import status_title as fallback_status_title
@@ -81,6 +83,7 @@ class FastAPIProblemConfig:
     validation_code: str = DEFAULT_VALIDATION_CODE
     validation_title: str | None = None
     validation_detail: str = DEFAULT_VALIDATION_DETAIL
+    validation_detail_transform: Callable[[str, str], str] | None = None
     internal_error_code: str = DEFAULT_INTERNAL_ERROR_CODE
     internal_error_detail: str = DEFAULT_INTERNAL_ERROR_DETAIL
     unhandled_logger_name: str = DEFAULT_UNHANDLED_LOGGER_NAME
@@ -133,6 +136,11 @@ class AppError(Exception):
     :class:`FastAPIProblemConfig` resolves it; otherwise it defaults to 400 in
     the handler. Use :func:`app_error` to build catalog-backed errors whose
     status and title cannot drift.
+
+    For statuses at or above 500 the handler ignores ``message`` and field
+    errors by default and answers with the catalog description (or the
+    configured safe internal detail); pass ``client_safe=True`` only for an
+    explicitly client-safe 5xx message/field payload.
     """
 
     def __init__(
@@ -146,6 +154,7 @@ class AppError(Exception):
         field_code: str = "invalid",
         errors: Sequence[FieldError | Mapping[str, Any]] | None = None,
         headers: Mapping[str, str] | None = None,
+        client_safe: bool = False,
     ) -> None:
         if not code:
             raise ValueError("AppError code must be non-empty")
@@ -154,6 +163,7 @@ class AppError(Exception):
         self.message = message
         self.status = status
         self.title = title
+        self.client_safe = client_safe
         self.fields: dict[str, tuple[str, ...]] = {
             str(key): (value,) if isinstance(value, str) else tuple(value)
             for key, value in (fields or {}).items()
@@ -172,6 +182,7 @@ def app_error(
     fields: Mapping[str, Sequence[str]] | None = None,
     field_code: str = "invalid",
     errors: Sequence[FieldError | Mapping[str, Any]] | None = None,
+    client_safe: bool = False,
 ) -> AppError:
     """Build an :class:`AppError` from *catalog* so status/title cannot drift."""
     spec = catalog[code]
@@ -186,6 +197,7 @@ def app_error(
         field_code=field_code,
         errors=errors,
         headers=headers,
+        client_safe=client_safe,
     )
 
 
@@ -206,6 +218,9 @@ def _merged_headers(
     merged = dict(config.headers or {})
     if headers:
         merged.update(headers)
+    for name, value in merged.items():
+        validate_header_name(name)
+        validate_header_value(value)
     return merged
 
 
@@ -259,13 +274,21 @@ async def app_error_handler(
     title = exc.title
     if title is None:
         title = spec.title if spec is not None else fallback_status_title(status, policy=policy)
-    detail = exc.message
-    if detail is None:
-        detail = (
-            spec.description if spec is not None else fallback_status_title(status, policy=policy)
-        )
     resolved_errors: list[dict[str, str]] = flatten_fields(exc.fields, code=exc.field_code)
     resolved_errors.extend(exc.errors)
+    resolved_detail: str
+    if status >= 500 and not exc.client_safe:
+        resolved_detail = spec.description if spec is not None else active.internal_error_detail
+        resolved_errors = []
+    else:
+        candidate_detail = exc.message
+        if candidate_detail is None:
+            candidate_detail = (
+                spec.description
+                if spec is not None
+                else fallback_status_title(status, policy=policy)
+            )
+        resolved_detail = candidate_detail
     if status >= 500:
         logger = logging.getLogger(active.unhandled_logger_name)
         logger.error("application error on %s (%s)", _safe_route(request), exc.code)
@@ -273,7 +296,7 @@ async def app_error_handler(
         request,
         status=status,
         code=exc.code,
-        detail=detail,
+        detail=resolved_detail,
         title=title,
         errors=resolved_errors or None,
         headers=exc.headers,
@@ -331,10 +354,14 @@ async def validation_error_handler(
     """Render FastAPI validation failures as flattened canonical field errors."""
     active = DEFAULT_CONFIG if config is None else config
     policy = _core_policy(active)
-    errors = flatten_field_errors(
-        exc.errors(),
-        location_policy=active.validation_location_policy,
-    )
+    location_policy = active.validation_location_policy
+    if active.validation_detail_transform is not None:
+        base_policy = LocationPolicy() if location_policy is None else location_policy
+        location_policy = replace(
+            base_policy,
+            detail_transform=active.validation_detail_transform,
+        )
+    errors = flatten_field_errors(exc.errors(), location_policy=location_policy)
     title = active.validation_title or fallback_status_title(422, policy=policy)
     return problem_response(
         request,

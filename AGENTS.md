@@ -52,14 +52,20 @@ stays standalone and never imports a host application.
   validation location policies are explicit arguments; no application error
   codes are hard-coded in this package.
 - Redaction is fail-closed: the default policy has no exemptions and redacts
-  credential-shaped values in messages, extras, arguments, exception/stack
-  text and nested mappings. Exemptions are exact, explicit `LogExemption`
-  values supplied by the host, never wildcard or implicit.
+  credential-shaped values in messages, JSON/quoted keys, header-style values,
+  bytes/exceptions/unknown objects, extras, arguments, exception/stack text
+  and nested mappings. Exemptions are exact, explicit `LogExemption` values
+  supplied by the host, never wildcard or implicit; they protect only the
+  token field and never exempt arguments, exception text or extras.
 - Request ids are bounded, ASCII, printable, whitespace-free and validated
   before they reach headers, logs or state; an invalid generator raises instead
   of emitting an unsafe id. Middleware resets contextvars in `finally`,
   replaces downstream duplicate headers and re-raises downstream exceptions.
-- Problem responses never echo submitted input or exception text. `AppError`
+- Problem responses never echo submitted input or exception text: validation
+  details use the safe default or an injected transform, `AppError` 5xx
+  responses default to catalog/safe detail (explicit `client_safe=True` opt-in
+  required), and headers are validated for RFC 9110 names and control-free
+  values. The core middleware 500 response omits the raw path. `AppError`
   catalog resolution is injectable; the unhandled-500 log line records only
   the route template and exception class.
 - Tests are behavioral and meaningful: every new branch gets a test, not just

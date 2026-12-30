@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 from starlette.requests import Request as StarletteRequest
 
 from quoin_web import ErrorSpec, FieldError, LocationPolicy
@@ -73,7 +73,23 @@ def _make_app(config: FastAPIProblemConfig | None = None) -> FastAPI:
 
     @app.get("/app-500")
     def app_500() -> None:
-        raise AppError("internal_error", "Hidden app failure.", 500)
+        raise AppError(
+            "internal_error",
+            "Hidden app failure password=leak",
+            500,
+            fields={"name": ["field leak"]},
+            errors=[{"field": "x", "code": "y", "detail": "error leak"}],
+        )
+
+    @app.get("/app-500-client-safe")
+    def app_500_client_safe() -> None:
+        raise AppError(
+            "internal_error",
+            "Client-safe failure.",
+            500,
+            fields={"name": "Field detail."},
+            client_safe=True,
+        )
 
     @app.get("/app-with-fields")
     def app_with_fields() -> None:
@@ -188,6 +204,14 @@ def test_app_error_helper_uses_catalog_and_validates_status() -> None:
     assert error.status == 409
     assert error.title == "Widget conflict"
     assert error.message == "busy now"
+    assert error.client_safe is False
+    opt_in = app_error(
+        "internal_error",
+        "safe failure",
+        catalog=CATALOG,
+        client_safe=True,
+    )
+    assert opt_in.client_safe is True
     no_detail = app_error("missing_widget", catalog=CATALOG)
     assert no_detail.message is None
     with pytest.raises(KeyError):
@@ -261,9 +285,54 @@ def test_app_error_5xx_logs_only_route_and_code_safely(
     with caplog.at_level(logging.ERROR, logger="quoin_web.errors"):
         response = client.get("/app-500")
     assert response.status_code == 500
-    assert response.json()["detail"] == "Hidden app failure."
+    body = response.json()
+    assert body["detail"] == "Internal server error."
+    assert "errors" not in body
+    assert "Hidden app failure" not in response.text
+    assert "password=leak" not in response.text
+    assert "field leak" not in response.text
+    assert "error leak" not in response.text
     assert "Hidden app failure." not in caplog.text
     assert "application error on /app-500 (internal_error)" in caplog.text
+
+
+def test_app_error_5xx_client_safe_opt_in_exposes_message_and_fields() -> None:
+    client = TestClient(_make_app())
+    response = client.get("/app-500-client-safe")
+    assert response.status_code == 500
+    body = response.json()
+    assert body["detail"] == "Client-safe failure."
+    assert body["errors"] == [{"field": "name", "code": "invalid", "detail": "Field detail."}]
+
+
+def test_app_error_5xx_uses_catalog_description_when_available() -> None:
+    catalog = {
+        "service_unavailable": ErrorSpec(
+            503,
+            "Service unavailable",
+            "Catalog-safe unavailable.",
+        )
+    }
+    config = FastAPIProblemConfig(catalog=catalog)
+    app = FastAPI()
+    register_exception_handlers(app, config=config)
+
+    @app.get("/unavailable")
+    def unavailable() -> None:
+        raise AppError(
+            "service_unavailable",
+            "db password=secret",
+            503,
+            fields={"db": ["secret field"]},
+        )
+
+    response = TestClient(app).get("/unavailable")
+    assert response.status_code == 503
+    body = response.json()
+    assert body["title"] == "Service unavailable"
+    assert body["detail"] == "Catalog-safe unavailable."
+    assert "errors" not in body
+    assert "secret" not in response.text
 
 
 def test_app_error_fields_string_value() -> None:
@@ -359,6 +428,52 @@ def test_validation_error_custom_location_policy_and_messages() -> None:
     assert body["title"] == "Invalid fields"
     assert body["detail"] == "Fields failed."
     assert {item["field"] for item in body["errors"]} == {"body.name", "body.count"}
+
+
+class _SecretValidatedBody(BaseModel):
+    name: str
+
+    @field_validator("name")
+    @classmethod
+    def reject_with_input(cls, value: str) -> str:
+        raise ValueError(f"invalid name {value} password=validator-secret")
+
+
+def _validation_app(config: FastAPIProblemConfig | None = None) -> FastAPI:
+    app = FastAPI()
+    register_exception_handlers(app, config=config)
+
+    @app.post("/check")
+    def check(body: _SecretValidatedBody) -> dict[str, str]:
+        return {"name": body.name}
+
+    return app
+
+
+def test_validation_custom_validator_detail_is_safe_by_default() -> None:
+    response = TestClient(_validation_app()).post(
+        "/check",
+        json={"name": "planted-secret-input"},
+    )
+    assert response.status_code == 422
+    assert "planted-secret-input" not in response.text
+    assert "validator-secret" not in response.text
+    body = response.json()
+    assert body["errors"] == [{"field": "name", "code": "value_error", "detail": "Invalid value"}]
+
+
+def test_validation_detail_transform_on_config_is_applied() -> None:
+    config = FastAPIProblemConfig(
+        validation_detail_transform=lambda detail, code: f"{code}: safe summary",
+    )
+    response = TestClient(_validation_app(config)).post(
+        "/check",
+        json={"name": "planted-secret-input"},
+    )
+    assert response.status_code == 422
+    assert "planted-secret-input" not in response.text
+    body = response.json()
+    assert body["errors"][0]["detail"] == "value_error: safe summary"
 
 
 def test_unhandled_error_hides_exception_and_logs_route_template(
@@ -540,3 +655,35 @@ def test_handlers_can_be_called_directly_with_defaults() -> None:
     assert callable(validation_error_handler)
     assert callable(http_error_handler)
     assert callable(app_error_handler)
+
+
+def test_problem_response_rejects_invalid_configured_headers() -> None:
+    request = StarletteRequest(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/x",
+            "raw_path": b"/x",
+            "query_string": b"",
+            "headers": [],
+            "scheme": "http",
+            "server": ("testserver", 80),
+            "client": ("127.0.0.1", 1),
+            "root_path": "",
+        }
+    )
+    for headers in ({"Bad Header": "1"}, {"X-Ok": "bad\r\nvalue"}, {"X-Ok": "bad\nvalue"}):
+        with pytest.raises(ValueError):
+            problem_response(
+                request,
+                status=400,
+                code="bad",
+                config=FastAPIProblemConfig(headers=headers),
+            )
+    with pytest.raises(ValueError):
+        problem_response(
+            request,
+            status=400,
+            code="bad",
+            headers={"X-Bad": "bad\x00value"},
+        )

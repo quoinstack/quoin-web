@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import sys
 
 import pytest
 from fastapi import FastAPI
@@ -115,6 +116,30 @@ def test_setup_token_exemption_is_scoped_to_configured_record_only() -> None:
         render("app.setup", "setup_token=%s other_token=%s", ("boot-token", "leaked"))
         == "setup_token=[REDACTED] other_token=[REDACTED]"
     )
+
+
+def test_exemption_redacts_prefix_remainder_and_exception_extras() -> None:
+    policy = RedactionPolicy(exemptions=(LogExemption("app.setup", message_prefix="setup_token="),))
+    formatter = JsonFormatter(service="myapp", version="1.0", policy=policy)
+    record = logging.LogRecord(
+        "app.setup",
+        logging.ERROR,
+        __file__,
+        1,
+        "setup_token=%s password=leak",
+        ("boot-token",),
+        None,
+    )
+    record.api_key = "extra-secret"
+    try:
+        raise ValueError("password=exc-secret")
+    except ValueError:
+        record.exc_info = sys.exc_info()
+    payload = json.loads(formatter.format(record))
+    assert payload["message"] == "setup_token=boot-token password=[REDACTED]"
+    assert payload["api_key"] == "[REDACTED]"
+    assert "exc-secret" not in payload["exception"]
+    assert "password=[REDACTED]" in payload["exception"]
 
 
 def test_request_id_headers_cannot_inject_response_headers() -> None:

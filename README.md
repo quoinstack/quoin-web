@@ -79,18 +79,27 @@ arguments, `exc_text` and extras at the source; both use the same
 `RedactionPolicy` defaults are fail-closed:
 
 - URL userinfo (`scheme://user:password@host`), `Bearer` tokens, sensitive
-  `key=value` / `key: value` pairs (quoted or unquoted) and credential-looking
-  or overly long quoted literals are replaced with the placeholder.
+  `key=value` / `key: value` pairs (unquoted or quoted JSON/Python-dict keys,
+  with or without whitespace), credential-looking or overly long quoted
+  literals and header-style values (`Authorization`, `Cookie`,
+  `Proxy-Authorization`, `X-API-Key`; including `Token`, `Digest`,
+  `Negotiate`/`NTLM` multi-word values) are replaced with the placeholder.
 - Mapping keys that name credentials (tokens, secrets, passwords, credentials,
   authorization, API keys, cookies, sessions, CSRF, master keys, database
   URLs, private keys) hide the whole value wholesale; nested mappings, lists,
   tuples and sets keep their container types while values are scrubbed.
+  Bytes, exceptions and unknown objects are converted to redacted text, and
+  the JSON formatter's `default` callback also redacts any unhandled object.
 - There are **no default exemptions**. A host that intentionally logs a
   one-time bootstrap token must add an exact `LogExemption` matching that
-  logger and message template/prefix; everything else is redacted.
+  logger and message template/prefix. An exemption protects only the token
+  field: message remainder, arguments, exception/stack text and extras remain
+  redacted.
 - Extend with `RedactionRule(pattern, replacement)` where `{placeholder}`
-  expands to the policy placeholder, `extra_sensitive_keys=("my_secret_name",)`,
-  or override `sensitive_key_pattern` and `placeholder`.
+  expands to the policy placeholder and replacement text is literal (backslash
+  sequences/group references are not interpreted), `extra_sensitive_keys=("my_secret_name",)`,
+  or override `sensitive_key_pattern` and `placeholder` (validated as
+  non-empty printable text).
 
 ### Request-id correlation
 
@@ -105,11 +114,13 @@ id raises `ValueError`.
 in `request_id_var` and `scope["state"]["request_id"]` for the request,
 replaces any downstream `x-request-id` header with exactly one value, resets
 the contextvar in `finally`, and handles HTTP and WebSocket scopes (lifespan
-passes through). If an exception escapes before the HTTP response starts, the
-configurable `error_responder` hook produces the 500 problem response (with
-the request id header/body) and the exception is still re-raised.
-`RequestIdFilter` stamps bound ids onto log records and removes spoofed caller
-extras.
+passes through). Header names must be RFC 9110 tokens. If an exception escapes
+before the HTTP response starts, the configurable `error_responder` hook
+produces the 500 problem response (with the request id header/body) and the
+exception is still re-raised. The default 500 response deliberately omits the
+raw request path from `instance` (paths can carry capability tokens); a custom
+responder can supply a redacted path. `RequestIdFilter` stamps bound ids onto
+log records and removes spoofed caller extras.
 
 ## Problem envelope
 
@@ -161,9 +172,14 @@ optional `request_id` and optional `errors` (`{field, code, detail}`). Helpers:
   status-code map, overridable per `ProblemPolicy`.
 - `flatten_field_errors`, `flatten_validation_error`, `flatten_fields`,
   `validation_detail`, `LocationPolicy` and `FieldError` for validation
-  flattening without echoing submitted input.
+  flattening without echoing submitted input. By default custom-validator
+  (`value_error`) messages are replaced with the safe default detail and other
+  details pass through credential redaction; a custom `detail_transform`
+  callable can override that policy (its output is still redacted).
 - `ErrorSpec` describes catalog entries; no application codes live in this
-  package.
+  package. Header names/values supplied to `problem_headers` /
+  `build_problem_response` are validated as RFC 9110 tokens and control-free
+  values.
 
 ## Optional FastAPI adapter
 
@@ -204,15 +220,21 @@ def widgets() -> list[str]:
 
 `AppError` accepts an explicit code/message/status plus optional title,
 `fields` (mapping flattened to field errors), `errors` (`FieldError` or
-mappings), headers and `field_code`. `app_error(...)` builds from a catalog so
+mappings), headers, `field_code` and `client_safe`. For statuses at or above
+500 the handler ignores the exception message and field errors by default,
+answering with the catalog description or the configured safe internal detail;
+pass `client_safe=True` only when a 5xx message/field payload is explicitly
+safe to show. `FastAPIProblemConfig.validation_detail_transform` overrides the
+default validation-detail policy. `app_error(...)` builds from a catalog so
 status/title cannot drift; unknown codes raise `KeyError` and a catalog code
 with no fixed status raises `ValueError`. `register_exception_handlers` maps
 `AppError`, Starlette/FastAPI `HTTPException`, `RequestValidationError` and
-unhandled exceptions to the one problem envelope. Unhandled failures log only
-the matched route template and exception class; the fixed 500 body never
-contains exception text. `error_responses` builds OpenAPI response docs with
-`ProblemDetail`/`ProblemFieldError` schemas and derives statuses from the
-injected catalog when no explicit statuses are passed.
+unhandled exceptions to the one problem envelope. Configured/exception headers
+are validated against injection before the response is built. Unhandled
+failures log only the matched route template and exception class; the fixed
+500 body never contains exception text. `error_responses` builds OpenAPI
+response docs with `ProblemDetail`/`ProblemFieldError` schemas and derives
+statuses from the injected catalog when no explicit statuses are passed.
 
 ## Configuration
 

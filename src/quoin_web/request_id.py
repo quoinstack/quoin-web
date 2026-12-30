@@ -17,7 +17,7 @@ from collections.abc import Awaitable, Callable, MutableMapping
 from contextvars import ContextVar
 from typing import Any
 
-from quoin_web.problems import ProblemResponse, build_problem_response
+from quoin_web.problems import ProblemResponse, build_problem_response, validate_header_name
 
 REQUEST_ID_HEADER = "x-request-id"
 MAX_REQUEST_ID_LENGTH = 128
@@ -137,17 +137,20 @@ async def default_error_responder(
     request_id: str,
     exc: BaseException,
 ) -> ProblemResponse:
-    """Build the default canonical 500 problem response (never leaks *exc*)."""
-    del exc
-    raw_path = scope.get("path")
-    instance = raw_path if isinstance(raw_path, str) and raw_path else None
+    """Build the default canonical 500 problem response (never leaks *exc*).
+
+    The raw request path is deliberately omitted from ``instance``: paths can
+    carry capability tokens (for example ``/webhook/<token>``). Hosts that
+    want an instance path can supply a custom ``error_responder`` hook with a
+    path redactor.
+    """
+    del scope, exc
     return build_problem_response(
         status=500,
         detail="Internal Server Error",
         code="internal_error",
         title="Internal Server Error",
         request_id=request_id,
-        instance=instance,
     )
 
 
@@ -175,8 +178,7 @@ class RequestIdMiddleware:
         error_responder: ErrorResponder | None = None,
         bind_state: bool = True,
     ) -> None:
-        if not header_name or not header_name.isascii():
-            raise ValueError("header_name must be a non-empty ASCII header name")
+        validate_header_name(header_name)
         if max_length < 1:
             raise ValueError("max_length must be at least 1")
         self.app = app

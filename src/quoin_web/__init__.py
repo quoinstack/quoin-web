@@ -37,6 +37,8 @@ from quoin_web.problems import (
     status_code,
     status_title,
     title_for_status,
+    validate_header_name,
+    validate_header_value,
     validation_detail,
 )
 from quoin_web.problems import (
@@ -132,5 +134,7 @@ __all__ = [
     "title_for_status",
     "uvicorn_log_config",
     "valid_request_id",
+    "validate_header_name",
+    "validate_header_value",
     "validation_detail",
 ]

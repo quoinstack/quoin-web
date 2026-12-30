@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Redaction now converts bytes, exceptions and unknown/custom objects to
+  redacted text (including the JSON formatter's fallback `default` callable)
+  instead of relying on `str` after redaction.
+- Redacts quoted JSON/Python-dict keys, optional whitespace around colons and
+  adjacent sensitive quoted values.
+- Redacts whole header-style values for Authorization/Cookie-style keys,
+  including `Token`, `Digest`, `Negotiate` and `NTLM` multi-word values.
+- `LogExemption` protects only the exempted token field/message and still
+  redacts message remainder, arguments, exception text and extras.
+- Validation field details now default to a safe contract: custom
+  `value_error` messages become the default detail and other details are
+  credential-redacted; configurable via `LocationPolicy.detail_transform` and
+  `FastAPIProblemConfig.validation_detail_transform`.
+- Core `RequestIdMiddleware` default 500 response omits raw `instance` paths
+  so capability tokens in paths cannot leak.
+- `RedactionRule` replacement is literal (no regex backslash/group
+  interpretation); placeholder is validated as printable text.
+- Custom `JsonFormatter.core_keys` extends `CORE_KEYS` and cannot re-enable
+  overwriting service/version/timestamp/level/logger/message.
+- Header names/values are validated (RFC 9110 token names, no CR/LF/control
+  chars) in problem helpers, request-id middleware and FastAPI responses.
+- FastAPI `AppError` with status >= 500 suppresses message/field/error detail
+  by default, using catalog description or safe internal detail unless
+  `client_safe=True` is explicitly set.
+
 ## [0.1.0] - 2026-12-30
 
 ### Added

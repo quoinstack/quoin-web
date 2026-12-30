@@ -251,6 +251,7 @@ def test_flatten_field_errors_handles_locations_defaults_and_prefix() -> None:
         {"loc": "custom", "type": None, "msg": None},
         {"loc": None},
         {"loc": ("body", "password"), "type": "value_error", "msg": "Value error, weak"},
+        {"loc": ("body", "token"), "type": "string_type", "msg": "Invalid token=leak-me"},
     ]
     flattened = flatten_field_errors(errors)
     assert flattened == [
@@ -258,14 +259,25 @@ def test_flatten_field_errors_handles_locations_defaults_and_prefix() -> None:
         {"field": "2.tag", "code": "string_type", "detail": "Input should be a string"},
         {"field": "custom", "code": "invalid", "detail": "Invalid value"},
         {"field": "body", "code": "invalid", "detail": "Invalid value"},
-        {"field": "password", "code": "value_error", "detail": "Value error, weak"},
+        {"field": "password", "code": "value_error", "detail": "Invalid value"},
+        {"field": "token", "code": "string_type", "detail": "Invalid token=[REDACTED]"},
     ]
-    stripped = flatten_field_errors(
-        errors[4:],
-        location_policy=LocationPolicy(strip_value_error_prefix=True),
-    )
-    assert stripped[0]["detail"] == "weak"
     assert field_errors(errors[0:1]) == flattened[0:1]
+    # Custom validator messages can only be exposed through an explicit
+    # transform; strip_value_error_prefix alone still chooses the safe detail.
+    stripped = flatten_field_errors(
+        errors[4:5],
+        location_policy=LocationPolicy(
+            strip_value_error_prefix=True,
+            detail_transform=lambda detail, code: f"{code}: {detail}",
+        ),
+    )
+    assert stripped[0]["detail"] == "value_error: weak"
+    empty_transform = flatten_field_errors(
+        errors[4:5],
+        location_policy=LocationPolicy(detail_transform=lambda _detail, _code: ""),
+    )
+    assert empty_transform[0]["detail"] == "Invalid value"
 
 
 def test_flatten_validation_error_accepts_errors_protocol() -> None:
@@ -308,3 +320,29 @@ def test_error_spec_and_default_policy() -> None:
     spec = ErrorSpec(409, "Conflict", "Already exists.")
     assert spec.status == 409
     assert DEFAULT_POLICY.type_uri is None
+
+
+def test_header_validation_rejects_injection_and_invalid_names() -> None:
+    body = b"{}"
+    for name in ("", "Bad Header", "bad\r\nname", "colon:name", "non-ascii-\u00e4", "tab\tname"):
+        with pytest.raises(ValueError):
+            problem_headers(body, extra={name: "value"})
+    for value in ("bad\r\nvalue", "bad\nvalue", "bad\rvalue", "null\x00", "tab\tvalue", "\x85"):
+        with pytest.raises(ValueError):
+            problem_headers(body, extra={"X-Custom": value})
+    with pytest.raises(ValueError):
+        problem_headers(body, extra={"X-Custom": "\u20ac"})
+    with pytest.raises(ValueError):
+        problem_headers(body, content_type="application/problem+json\r\nX: y")
+    with pytest.raises(ValueError):
+        problem_headers(body, content_type="application/problem+json-\u00e9")
+    with pytest.raises(ValueError):
+        problem_headers(body, extra={"X-Custom": 1})  # type: ignore[dict-item]
+    with pytest.raises(ValueError):
+        build_problem_response(status=400, detail="bad", headers={"X Bad": "1"})
+
+    headers = problem_headers(
+        body,
+        extra={"X-Custom_1!": "value", "Content-Type": "ignored"},
+    )
+    assert (b"x-custom_1!", b"value") in headers

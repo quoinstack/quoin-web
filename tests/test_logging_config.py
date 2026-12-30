@@ -158,6 +158,17 @@ def test_core_keys_cannot_be_overwritten_and_use_colors_is_dropped() -> None:
 
 
 def test_extras_exception_and_stack_are_preserved_and_redacted() -> None:
+    class _LeakyObject:
+        def __str__(self) -> str:
+            return "password=object-secret"
+
+    class _ReprOnlyObject:
+        def __str__(self) -> str:
+            raise RuntimeError("no str")
+
+        def __repr__(self) -> str:
+            return "secret=repr-secret"
+
     try:
         raise ValueError("boom password=hunter2")
     except ValueError:
@@ -170,11 +181,19 @@ def test_extras_exception_and_stack_are_preserved_and_redacted() -> None:
     record.note = {"client_secret": "two words", "ok": True}
     record.api_key = "hidden"
     record._private = "password=left-alone"
+    record.raw_bytes = b"password=bytes-secret"
+    record.exception_object = RuntimeError("token=exception-secret")
+    record.leaky_object = _LeakyObject()
+    record.repr_object = _ReprOnlyObject()
     payload = json.loads(JsonFormatter(service="myapp", version="1.0").format(record))
     assert payload["event_id"] == "evt-1"
     assert payload["note"] == {"client_secret": "[REDACTED]", "ok": True}
     assert payload["api_key"] == "[REDACTED]"
     assert "_private" not in payload
+    assert payload["raw_bytes"] == "password=[REDACTED]"
+    assert "exception-secret" not in payload["exception_object"]
+    assert payload["leaky_object"] == "password=[REDACTED]"
+    assert "repr-secret" not in payload["repr_object"]
     assert "Traceback (most recent call last)" in payload["exception"]
     assert "hunter2" not in payload["exception"]
     assert "password=[REDACTED]" in payload["exception"]
@@ -199,12 +218,24 @@ def test_message_is_redacted_and_scoped_exemption_survives() -> None:
     assert other_logger["message"] == "setup_token=[REDACTED]"
 
 
-def test_custom_core_keys_and_service_validation() -> None:
+def test_custom_core_keys_extend_defaults_and_service_validation() -> None:
     formatter = JsonFormatter(service="myapp", version="1.0", core_keys=("custom",))
     record = _record()
     record.custom = "skip-me"
+    record.service = "spoofed"
+    record.version = "0.0.0"
+    record.timestamp = "1970-01-01T00:00:00Z"
+    record.level = "BOGUS"
+    record.logger = "bogus.logger"
+    record.message = "spoofed"
     payload = json.loads(formatter.format(record))
     assert "custom" not in payload
+    assert payload["service"] == "myapp"
+    assert payload["version"] == "1.0"
+    assert payload["level"] == "INFO"
+    assert payload["logger"] == "app.test"
+    assert payload["message"] == "hello"
+    assert payload["timestamp"] != "1970-01-01T00:00:00Z"
     with pytest.raises(ValueError):
         JsonFormatter(service="", version="1.0")
 

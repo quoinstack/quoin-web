@@ -71,24 +71,22 @@ class JsonFormatter(logging.Formatter):
         self._service = service
         self._version = version
         self._policy = policy
-        self._core_keys = frozenset(core_keys)
+        self._core_keys = frozenset(CORE_KEYS) | frozenset(core_keys)
 
     def format(self, record: logging.LogRecord) -> str:
-        exempt = self._policy.is_exempt(record)
-        rendered = record.getMessage()
-        message = rendered if exempt else self._policy.redact_text(rendered)
         payload: dict[str, Any] = {
             "timestamp": _rfc3339_utc(record.created),
             "level": record.levelname,
             "logger": record.name,
             "service": self._service,
             "version": self._version,
-            "message": message,
+            "message": self._policy.render_message(record),
         }
         for key, value in record.__dict__.items():
             if (
                 key in self._core_keys
                 or key in RESERVED
+                or key in payload
                 or key == "request_id"
                 or key.startswith("_")
             ):
@@ -101,7 +99,11 @@ class JsonFormatter(logging.Formatter):
             payload["exception"] = self._policy.redact_text(self.formatException(record.exc_info))
         if record.stack_info:
             payload["stack"] = self._policy.redact_text(self.formatStack(record.stack_info))
-        return json.dumps(payload, ensure_ascii=False, default=str)
+        return json.dumps(
+            payload,
+            ensure_ascii=False,
+            default=lambda value: self._policy.redact_value(value),
+        )
 
 
 class _DynamicStreamHandler(logging.Handler):

@@ -359,12 +359,34 @@ def test_middleware_500_before_response_start_carries_problem_body_and_reraises(
         "title": "Internal Server Error",
         "status": 500,
         "detail": "Internal Server Error",
-        "instance": "/api/boom",
         "code": "internal_error",
         "request_id": "corr-500",
     }
+    assert "instance" not in body
     assert "secret" not in messages[1]["body"].decode()
     assert current_request_id() is None
+
+
+def test_middleware_default_500_omits_webhook_capability_path() -> None:
+    async def boom(scope: ASGIScope, receive: ASGIReceive, send: ASGISend) -> None:
+        raise RuntimeError("boom")
+
+    scope = _scope(
+        headers=[(b"x-request-id", b"corr-webhook")],
+        path="/webhook/planted-capability-token",
+    )
+    messages: list[ASGIMessage] = []
+
+    async def send(message: ASGIMessage) -> None:
+        messages.append(message)
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(RequestIdMiddleware(boom)(scope, _receive, send))
+    body = messages[1]["body"].decode()
+    parsed = json.loads(body)
+    assert "instance" not in parsed
+    assert "planted-capability-token" not in body
+    assert parsed["request_id"] == "corr-webhook"
 
 
 def test_middleware_does_not_send_second_response_after_start() -> None:
@@ -419,12 +441,13 @@ def test_middleware_construction_validation() -> None:
     async def app(scope: ASGIScope, receive: ASGIReceive, send: ASGISend) -> None:
         return None
 
-    with pytest.raises(ValueError):
-        RequestIdMiddleware(app, header_name="")
-    with pytest.raises(ValueError):
-        RequestIdMiddleware(app, header_name="\u00e4")
+    for invalid_name in ("", "bad header", "bad\r\nname", "colon:name", "\u00e4"):
+        with pytest.raises(ValueError):
+            RequestIdMiddleware(app, header_name=invalid_name)
     with pytest.raises(ValueError):
         RequestIdMiddleware(app, max_length=0)
+    middleware = RequestIdMiddleware(app, header_name="X-Request_ID.1")
+    assert middleware is not None
 
 
 def test_concurrent_requests_do_not_cross_bind_request_ids() -> None:

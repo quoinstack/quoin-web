@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from quoin_web.logging_config import JsonFormatter
 from quoin_web.redaction import (
     DEFAULT_PLACEHOLDER,
     DEFAULT_POLICY,
@@ -157,9 +158,138 @@ def test_policy_validation_rejects_unsafe_configuration() -> None:
     with pytest.raises(ValueError):
         RedactionPolicy(placeholder="")
     with pytest.raises(ValueError):
+        RedactionPolicy(placeholder="bad\nplaceholder")
+    with pytest.raises(ValueError):
         RedactionPolicy(max_quoted_literal=0)
     with pytest.raises(ValueError):
         RedactionPolicy(extra_sensitive_keys=("",))
+
+
+def test_rule_replacement_is_literal_not_a_regex_template() -> None:
+    policy = RedactionPolicy(
+        extra_rules=(
+            RedactionRule(
+                re.compile(r"SECRET-(?P<num>\d+)"),
+                r"SECRET-\g<num>-\1-{placeholder}",
+            ),
+        )
+    )
+    assert policy.redact_text("SECRET-42") == r"SECRET-\g<num>-\1-[REDACTED]"
+    literal_placeholder = RedactionPolicy(placeholder=r"\1")
+    assert literal_placeholder.redact_text("password=hunter2") == r"password=\1"
+
+
+def test_json_and_python_dict_quoted_keys_are_redacted() -> None:
+    cases = [
+        '{"password": "hunter2"}',
+        '{"password":"hunter2","note":"ok"}',
+        '{"password" : "hunter2"}',
+        '{"password"\n:\n"hunter2"}',
+        "{'password': 'hunter2', 'user': 'alice'}",
+        '{ "password" : "hunter2", "token": "token-1" }',
+        '{"token":"abc","client_secret":"def"}',
+        '{"password": "a\\"b"}',
+    ]
+    for raw in cases:
+        redacted = redact_text(raw)
+        for secret in ("hunter2", "token-1", "abc", "def", 'a\\"b'):
+            assert secret not in redacted, (raw, redacted)
+        assert "[REDACTED]" in redacted
+
+
+def test_authorization_and_header_schemes_are_redacted_whole() -> None:
+    cases = [
+        ("Authorization: Token abc.def-123", ("abc.def-123",)),
+        (
+            'Authorization: Digest username="Mufasa", response="6629fae49393a05397450978507c4ef1"',
+            ("Mufasa", "6629fae49393a05397450978507c4ef1"),
+        ),
+        ("Proxy-Authorization: NTLM abcdef012345", ("abcdef012345",)),
+        ("Cookie: session=abc123; theme=dark", ("abc123", "dark")),
+        ("Authorization: Negotiate abc def ghi", ("abc", "def", "ghi")),
+        (
+            'Digest username="Mufasa", response="6629fae49393a05397450978507c4ef1"',
+            ("Mufasa", "6629fae49393a05397450978507c4ef1"),
+        ),
+        ('{"Authorization": "Token abc def"}', ("abc", "def")),
+    ]
+    for raw, secrets in cases:
+        redacted = redact_text(raw)
+        for secret in secrets:
+            assert secret not in redacted, (raw, redacted)
+        assert "[REDACTED]" in redacted
+    assert redact_text("Digest of findings: all good") == "Digest of findings: all good"
+
+
+class _StrLeaker:
+    def __str__(self) -> str:
+        return "password=object-str-secret"
+
+    def __repr__(self) -> str:
+        return "password=object-repr-secret"
+
+
+class _StrRaisesReprLeaks:
+    def __str__(self) -> str:
+        raise RuntimeError("no str")
+
+    def __repr__(self) -> str:
+        return "secret=repr-secret"
+
+
+class _Unstringable:
+    def __str__(self) -> str:
+        raise RuntimeError("no str")
+
+    def __repr__(self) -> str:
+        raise RuntimeError("no repr")
+
+
+class _StrRaisingError(Exception):
+    def __str__(self) -> str:
+        raise RuntimeError("no str")
+
+
+def test_objects_bytes_and_exceptions_become_redacted_text() -> None:
+    assert redact_value(b"password=hunter2") == "password=[REDACTED]"
+    assert redact_value(bytearray(b"token=abc123")) == "token=[REDACTED]"
+    assert redact_value(memoryview(b"secret=mem-secret")) == "secret=[REDACTED]"
+    assert redact_value(b"\xff password=leak") == "\ufffd password=[REDACTED]"
+
+    exception = redact_value(ValueError("password=hunter2"))
+    assert isinstance(exception, str)
+    assert "hunter2" not in exception
+    assert "ValueError:" in exception
+    assert "password=[REDACTED]" in exception
+    assert redact_value(_StrRaisingError()) == "_StrRaisingError"
+
+    str_leaker = redact_value(_StrLeaker())
+    assert isinstance(str_leaker, str)
+    assert "object-str-secret" not in str_leaker
+    assert "password=[REDACTED]" in str_leaker
+
+    repr_leaker = redact_value(_StrRaisesReprLeaks())
+    assert isinstance(repr_leaker, str)
+    assert "repr-secret" not in repr_leaker
+    assert "secret=[REDACTED]" in repr_leaker
+
+    unstringable = redact_value(_Unstringable())
+    assert unstringable == "<unstringifiable _Unstringable>"
+
+    # Mapping keys are converted safely too.
+    dangerous_key: dict[object, object] = {_StrLeaker(): "value"}
+    redacted_mapping = redact_value(dangerous_key)
+    assert "object-str-secret" not in json.dumps(redacted_mapping)
+
+
+def test_placeholder_and_rule_control_paths() -> None:
+    policy = RedactionPolicy(
+        exemptions=(LogExemption("app.setup", message_template="setup_token=%s password=%s"),)
+    )
+    record = _record("app.setup", "setup_token=%s password=%s", ("tok", "leak"))
+    redacted = policy.exempted_message(record)
+    assert redacted == "setup_token=[REDACTED] password=[REDACTED]"
+    assert policy.render_message(record) == "setup_token=[REDACTED] password=[REDACTED]"
 
 
 def test_log_exemption_validation_and_matching() -> None:
@@ -182,6 +312,11 @@ def test_log_exemption_validation_and_matching() -> None:
     prefix = LogExemption("app.setup", message_prefix="setup_token=")
     assert prefix.matches(_record("app.setup", "setup_token=%s", ("tok",)))
     assert not prefix.matches(_record("app.setup", "other=1"))
+
+    policy = RedactionPolicy(exemptions=(prefix,))
+    assert policy.exempted_message(_record("app.setup", "setup_token=tok")) == "setup_token=tok"
+    assert policy.exempted_message(_record("app.other", "setup_token=tok")) is None
+    assert policy.exempted_message(_record("app.setup", "other=1")) is None
 
 
 def test_policy_is_exempt_uses_configured_exemptions() -> None:
@@ -230,16 +365,59 @@ def test_redaction_filter_redacts_args_extras_and_exc_text() -> None:
     assert no_args.args is None
 
 
-def test_redaction_filter_leaves_exempt_record_untouched() -> None:
+def test_redaction_filter_keeps_exempt_message_but_redacts_other_content() -> None:
     policy = RedactionPolicy(
         exemptions=(LogExemption("app.setup", message_template="setup_token=%s"),)
     )
     filter_ = RedactionFilter(policy=policy)
     record = _record("app.setup", "setup_token=%s", ("tok-bootstrap",))
-    record.api_key = "keep?"
+    record.api_key = "extra-secret"
+    record.exc_text = "password=exc-secret"
     assert filter_.filter(record) is True
     assert record.getMessage() == "setup_token=tok-bootstrap"
-    assert record.api_key == "keep?"
+    assert record.api_key == "[REDACTED]"
+    assert record.exc_text == "password=[REDACTED]"
+    # Re-running the filter and rendering must not redact the marked message.
+    assert filter_.filter(record) is True
+    assert record.getMessage() == "setup_token=tok-bootstrap"
+    assert policy.render_message(record) == "setup_token=tok-bootstrap"
+
+
+def test_prefix_exemption_redacts_remainder_and_keeps_only_token_field() -> None:
+    policy = RedactionPolicy(exemptions=(LogExemption("app.setup", message_prefix="setup_token="),))
+    formatter_cases = [
+        ("setup_token=setup-123 password=leak", "setup_token=setup-123", "leak"),
+        ("setup_token=setup-123 other_token=other-456", "setup_token=setup-123", "other-456"),
+        ('setup_token="quoted tok" password=leak', 'setup_token="quoted tok"', "leak"),
+        ("setup_token= password=leak", "setup_token=", "leak"),
+    ]
+    formatter = JsonFormatter(service="myapp", version="1.0", policy=policy)
+    for raw, preserved, secret in formatter_cases:
+        record = _record("app.setup", raw)
+        message = json.loads(formatter.format(record))["message"]
+        assert preserved in message, (raw, message)
+        assert secret not in message, (raw, message)
+        if "password=leak" in raw:
+            assert "password=[REDACTED]" in message
+
+    # Template exemption with a suffix still redacts the suffix.
+    suffix_policy = RedactionPolicy(
+        exemptions=(LogExemption("app.setup", message_template="setup_token=%s password=leak"),)
+    )
+    suffix_message = suffix_policy.exempted_message(
+        _record("app.setup", "setup_token=%s password=leak", ("tok-1",))
+    )
+    assert suffix_message == "setup_token=tok-1 password=[REDACTED]"
+
+    # Prefix exemption still redacts arguments, events extras and exceptions.
+    filter_ = RedactionFilter(policy=policy)
+    record = _record("app.setup", "setup_token=%s password=extra-leak", ("tok-2",))
+    record.api_key = "extra-secret"
+    record.exc_text = "password=exc-secret"
+    assert filter_.filter(record) is True
+    assert record.getMessage() == "setup_token=tok-2 password=[REDACTED]"
+    assert record.api_key == "[REDACTED]"
+    assert record.exc_text == "password=[REDACTED]"
 
 
 def test_reserved_contains_uvicorn_rendering_hint() -> None:
