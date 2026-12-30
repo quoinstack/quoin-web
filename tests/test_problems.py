@@ -250,6 +250,8 @@ def test_location_policy_defaults_and_customization() -> None:
         )
         == "nested.<extra>"
     )
+    assert policy.field_for(("body", "mapping", "planted-tag-key")) == "mapping.<key>"
+    assert policy.field_for(("body", "mapping", 0)) == "mapping.0"
 
 
 def test_flatten_field_errors_handles_locations_defaults_and_prefix() -> None:
@@ -372,6 +374,48 @@ def test_extra_forbidden_field_paths_are_sanitized_and_transformable() -> None:
         location_policy=LocationPolicy(field_transform=lambda _field, _code: ""),
     )
     assert fallback[0]["field"] == "body"
+
+
+def test_dict_map_key_field_paths_are_sanitized_and_transformable() -> None:
+    errors = [
+        {
+            "loc": ("body", "mapping", "planted-tag-key"),
+            "type": "int_parsing",
+            "msg": "Input should be a valid integer",
+        },
+        {
+            "loc": ("body", "mapping", 0),
+            "type": "int_parsing",
+            "msg": "Input should be a valid integer",
+        },
+    ]
+    flattened = flatten_field_errors(errors)
+    assert flattened == [
+        {"field": "mapping.<key>", "code": "int_parsing", "detail": "Invalid value"},
+        {"field": "mapping.0", "code": "int_parsing", "detail": "Invalid value"},
+    ]
+    assert "planted-tag-key" not in repr(flattened)
+    custom = flatten_field_errors(
+        errors[0:1],
+        location_policy=LocationPolicy(unknown_key_placeholder="<map-key>"),
+    )
+    assert custom[0]["field"] == "mapping.<map-key>"
+    identifier_key = [
+        {
+            "loc": ("body", "mapping", "planted_key"),
+            "type": "int_parsing",
+            "msg": "Input should be a valid integer",
+        }
+    ]
+    transformed = flatten_field_errors(
+        identifier_key,
+        location_policy=LocationPolicy(
+            field_transform=lambda field, code: (
+                "mapping.<key>" if field.startswith("mapping.") else field
+            )
+        ),
+    )
+    assert transformed[0]["field"] == "mapping.<key>"
 
 
 def test_flatten_validation_error_accepts_errors_protocol() -> None:

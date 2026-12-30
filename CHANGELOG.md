@@ -58,6 +58,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a `field_transform` hook for host-specific field path redaction.
 - Truncated/hostless URL userinfo (`postgres://user:secret@`,
   `postgres://user:secret@/`, `postgres://user:secret@?x`) is now redacted.
+- Field-path safe defaults now also replace non-identifier map-key validation
+  location segments with `LocationPolicy.unknown_key_placeholder` (default
+  `<key>`), alongside `extra_forbidden` keys; identifier-like map keys and
+  hyphenated schema aliases remain configurable via
+  `identifier_field_pattern`/`field_transform` and are covered by updated docs.
 
 ## [0.1.0] - 2026-12-30
 

@@ -64,16 +64,19 @@ stays standalone and never imports a host application.
   before they reach headers, logs or state; an invalid generator raises instead
   of emitting an unsafe id. Middleware resets contextvars in `finally`,
   replaces downstream duplicate headers and re-raises downstream exceptions.
-- Problem responses never echo submitted input or exception text: validation
+- Problem details never echo submitted input or exception text: validation
   details use a strict allowlist of static built-in Pydantic codes with
   `default_detail` for parsing/union/custom validator/error types (or an
-  injected transform); `extra_forbidden` field paths replace the submitted key
-  with `extra_field_placeholder` (customizable via `field_transform`);
-  `AppError` 5xx responses default to catalog/safe detail (explicit
-  `client_safe=True` opt-in required), and headers are validated for RFC 9110
-  names and control-free values. The core middleware 500 response omits the
-  raw path. `AppError` catalog resolution is injectable; the unhandled-500 log
-  line records only the route template and exception class.
+  injected transform); field paths default-mask `extra_forbidden` keys with
+  `extra_field_placeholder` (`<extra>`) and non-identifier map-key segments
+  with `unknown_key_placeholder` (`<key>`). Identifier-like map keys and
+  hyphenated schema aliases are preserved by default, so hosts needing a
+  strict field allowlist configure `identifier_field_pattern` or
+  `field_transform`. `AppError` 5xx responses default to catalog/safe detail
+  (explicit `client_safe=True` opt-in required), and headers are validated for
+  RFC 9110 names and control-free values. The core middleware 500 response
+  omits the raw path. `AppError` catalog resolution is injectable; the
+  unhandled-500 log line records only the route template and exception class.
 - Tests are behavioral and meaningful: every new branch gets a test, not just
   a coverage hit. Security tests plant secrets and assert they never appear in
   emitted log lines or error responses.

@@ -487,6 +487,10 @@ class _ExtraForbiddenBody(BaseModel):
     name: str
 
 
+class _MappingBody(BaseModel):
+    mapping: dict[str, int]
+
+
 def _validation_app(config: FastAPIProblemConfig | None = None) -> FastAPI:
     app = FastAPI()
     register_exception_handlers(app, config=config)
@@ -514,6 +518,10 @@ def _validation_app(config: FastAPIProblemConfig | None = None) -> FastAPI:
     @app.post("/extra")
     def check_extra(body: _ExtraForbiddenBody) -> dict[str, str]:
         return {"name": body.name}
+
+    @app.post("/mapping")
+    def check_mapping(body: _MappingBody) -> dict[str, int]:
+        return body.mapping
 
     return app
 
@@ -590,6 +598,20 @@ def test_extra_forbidden_field_path_does_not_echo_submitted_key() -> None:
         "code": "extra_forbidden",
         "detail": "Extra inputs are not permitted",
     }
+
+
+def test_dict_map_key_validation_does_not_echo_submitted_key() -> None:
+    response = TestClient(_validation_app()).post(
+        "/mapping",
+        json={"mapping": {"planted-tag-key": "not-int"}},
+    )
+    assert response.status_code == 422
+    assert "planted-tag-key" not in response.text
+    assert "not-int" not in response.text
+    body = response.json()
+    assert body["errors"] == [
+        {"field": "mapping.<key>", "code": "int_parsing", "detail": "Invalid value"}
+    ]
 
 
 def test_unhandled_error_hides_exception_and_logs_route_template(

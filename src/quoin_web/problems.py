@@ -118,6 +118,7 @@ SAFE_VALIDATION_ERROR_CODES: frozenset[str] = frozenset(
     }
 )
 _HEADER_NAME_RE = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
+_DEFAULT_IDENTIFIER_FIELD_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def validate_header_name(name: str) -> str:
@@ -177,8 +178,13 @@ class LocationPolicy:
 
     For ``extra_forbidden`` errors the final location segment is the submitted
     extra key, so it is replaced with ``extra_field_placeholder`` by default.
-    ``field_transform`` receives ``(field_path, error_type)`` for host-specific
-    field-path allowlisting/redaction after that default safe handling.
+    Non-identifier string segments (for example arbitrary map keys such as
+    ``planted-tag-key``) are replaced with ``unknown_key_placeholder``;
+    identifier-like schema field names and numeric list indexes are preserved.
+    Hosts needing a full schema allowlist (including identifier-like map keys
+    or hyphenated field aliases) can configure ``identifier_field_pattern`` or
+    ``field_transform``, which receives ``(field_path, error_type)`` after the
+    default safe handling.
     """
 
     prefixes: frozenset[str] = DEFAULT_LOCATION_PREFIXES
@@ -188,12 +194,23 @@ class LocationPolicy:
     strip_value_error_prefix: bool = False
     detail_transform: Callable[[str, str], str] | None = None
     extra_field_placeholder: str = "<extra>"
+    unknown_key_placeholder: str = "<key>"
+    identifier_field_pattern: re.Pattern[str] = _DEFAULT_IDENTIFIER_FIELD_PATTERN
     field_transform: Callable[[str, str], str] | None = None
 
     def field_for(self, location: Sequence[object], *, error_code: str | None = None) -> str:
-        parts = [str(part) for part in location]
-        if parts and parts[0] in self.prefixes:
-            parts = parts[1:]
+        raw_parts = list(location)
+        if raw_parts and str(raw_parts[0]) in self.prefixes:
+            raw_parts = raw_parts[1:]
+        parts: list[str] = []
+        for part in raw_parts:
+            text = str(part)
+            if isinstance(part, int) and not isinstance(part, bool):
+                parts.append(text)
+            elif self.identifier_field_pattern.fullmatch(text) is not None:
+                parts.append(text)
+            else:
+                parts.append(self.unknown_key_placeholder)
         if error_code == "extra_forbidden" and parts:
             parts[-1] = self.extra_field_placeholder
         return ".".join(part for part in parts if part) or self.fallback_field

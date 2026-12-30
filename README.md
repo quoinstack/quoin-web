@@ -184,17 +184,21 @@ optional `request_id` and optional `errors` (`{field, code, detail}`). Helpers:
   status-code map, overridable per `ProblemPolicy`.
 - `flatten_field_errors`, `flatten_validation_error`, `flatten_fields`,
   `validation_detail`, `LocationPolicy` and `FieldError` for validation
-  flattening without echoing submitted input. By default only a strict
-  allowlist of static built-in Pydantic validation codes keeps its
+  flattening. Validation `detail` never echoes submitted input: by default only
+  a strict allowlist of static built-in Pydantic validation codes keeps its
   credential-redacted message; parsing/union codes that can interpolate input
   (`union_tag_invalid`, `uuid_parsing`, `int_parsing`, `json_invalid`,
   `url_parsing`, ...), custom-validator codes (`value_error`,
   `assertion_error`) and `PydanticCustomError`/custom types use
   `default_detail`. `LocationPolicy.detail_transform` can override the detail
-  policy (its output is still redacted). For `extra_forbidden` errors the
-  submitted extra key in the field path is replaced with
-  `extra_field_placeholder` (default `<extra>`); `LocationPolicy.field_transform`
-  can further allowlist/redact field paths.
+  policy (its output is still redacted). Field paths preserve identifier-like
+  schema field segments and numeric list indexes; `extra_forbidden` keys are
+  replaced with `extra_field_placeholder` (default `<extra>`) and
+  non-identifier map-key segments with `unknown_key_placeholder` (default
+  `<key>`). Field paths are not a blanket input-echo guarantee for
+  identifier-like map keys or hyphenated schema aliases; configure
+  `identifier_field_pattern` or `field_transform` for a host schema
+  allowlist/redaction.
 - `ErrorSpec` describes catalog entries; no application codes live in this
   package. Header names/values supplied to `problem_headers` /
   `build_problem_response` are validated as RFC 9110 tokens and control-free
